@@ -72,7 +72,7 @@ def main() -> int:
         stm = z["stm"].astype(np.uint8)
         phase = z["phase"].astype(np.uint8)
         cp = z["cp"].astype(np.float32)
-        if x_path is not None:
+        if x_path is not None and os.path.exists(x_path):
             xd = np.load(x_path)["x_dense"].astype(np.float32)
         else:
             xd = z["x_dense"].astype(np.float32)
