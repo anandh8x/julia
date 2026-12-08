@@ -1,0 +1,23 @@
+# Rust build artifacts
+engine/target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local datasets & external binaries
+data/
+data_raw/
+*.npz
+*.zst
+*.csv
+!results/benchmark_results.csv
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

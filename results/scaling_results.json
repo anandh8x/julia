@@ -1,0 +1,10 @@
+{
+  "benchmark": "Julia 1.0 (1T, 984 B) Elo vs Search Budget on 1 CPU Core (anchored vs Stockfish 19 1T at 5+0.05)",
+  "nps_1t": 1540000,
+  "points": [
+    {"nodes": 10000,   "est_ms_per_move": 6.5,   "sf_anchor": 2550, "games": 60, "W": 19, "D": 7,  "L": 34, "score_pct": 37.50, "elo": 2461.3, "ci95": 92.7},
+    {"nodes": 50000,   "est_ms_per_move": 32.5,  "sf_anchor": 2750, "games": 60, "W": 21, "D": 18, "L": 21, "score_pct": 50.00, "elo": 2750.0, "ci95": 80.0},
+    {"nodes": 250000,  "est_ms_per_move": 162.3, "sf_anchor": 2900, "games": 60, "W": 25, "D": 15, "L": 20, "score_pct": 54.17, "elo": 2929.0, "ci95": 79.0},
+    {"nodes": 1000000, "est_ms_per_move": 649.4, "sf_anchor": 3000, "games": 60, "W": 29, "D": 14, "L": 17, "score_pct": 60.00, "elo": 3070.4, "ci95": 69.1}
+  ]
+}

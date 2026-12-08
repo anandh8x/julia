@@ -1,0 +1,47 @@
+{
+  "benchmark": "DeepMind 10,000 Lichess Puzzles (exact-sequence match, any mate counts)",
+  "engine": "Julia 1.0 (984 B)",
+  "search_setting": "depth=12",
+  "threads": 1,
+  "total_puzzles": 10000,
+  "solved": 9578,
+  "accuracy_pct": 95.78,
+  "elapsed_sec": 197.2,
+  "by_rating": {
+    "400-799": {
+      "solved": 849,
+      "total": 850,
+      "pct": 99.88
+    },
+    "800-1199": {
+      "solved": 2877,
+      "total": 2886,
+      "pct": 99.69
+    },
+    "1200-1599": {
+      "solved": 2446,
+      "total": 2485,
+      "pct": 98.43
+    },
+    "1600-1999": {
+      "solved": 1854,
+      "total": 1923,
+      "pct": 96.41
+    },
+    "2000-2399": {
+      "solved": 1221,
+      "total": 1372,
+      "pct": 88.99
+    },
+    "2400-2799": {
+      "solved": 329,
+      "total": 479,
+      "pct": 68.68
+    },
+    "2800+": {
+      "solved": 1,
+      "total": 4,
+      "pct": 25.0
+    }
+  }
+}

@@ -1,0 +1,3 @@
+engine,threads,model_bytes,zero_pst,elo_mle,ci95,elo_per_kb
+Julia 1.0 (1T),1,984,True,2897.0,42.8,3014.8
+Julia 1.0 (6T),6,984,True,3082.4,51.2,3207.7

@@ -1,0 +1,66 @@
+{
+  "calibration_scale": "Stockfish 19 UCI_Elo (1T SF19, 5+0.05, balanced openings.epd)",
+  "engines": [
+    {
+      "name": "Julia 1.0 (1T)",
+      "threads": 1,
+      "model_bytes": 984,
+      "zero_pst": true,
+      "elo": 2897.0,
+      "ci95_sf19_mle": 42.8,
+      "sf19_games": 200,
+      "sf19_matches": [
+        {
+          "anchor": "SF19-2900",
+          "W": 33,
+          "D": 26,
+          "L": 41,
+          "score_pct": 46.0
+        },
+        {
+          "anchor": "SF19-2950",
+          "W": 37,
+          "D": 18,
+          "L": 45,
+          "score_pct": 46.0
+        }
+      ],
+      "nps_bench": 1540000
+    },
+    {
+      "name": "Julia 1.0 (6T)",
+      "threads": 6,
+      "model_bytes": 984,
+      "zero_pst": true,
+      "elo": 3082.4,
+      "ci95_sf19_mle": 51.2,
+      "sf19_games": 120,
+      "sf19_matches": [
+        {
+          "anchor": "SF19-3050",
+          "W": 19,
+          "D": 10,
+          "L": 11,
+          "score_pct": 60.0
+        },
+        {
+          "anchor": "SF19-3100",
+          "W": 15,
+          "D": 13,
+          "L": 12,
+          "score_pct": 53.75
+        },
+        {
+          "anchor": "SF19-3150",
+          "W": 7,
+          "D": 9,
+          "L": 24,
+          "score_pct": 28.75
+        }
+      ],
+      "nps_bench": 7430000
+    }
+  ],
+  "engine": "Julia 1.0",
+  "model_file": "engine/assets/julia_984b.jnet"
+}
