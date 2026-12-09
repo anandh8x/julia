@@ -19,6 +19,8 @@ const CORR_SIZE: usize = 16_384;
 const CORR_MASK: usize = CORR_SIZE - 1;
 const PAWN_HIST_SIZE: usize = 512;
 const PAWN_HIST_MASK: usize = PAWN_HIST_SIZE - 1;
+const PREV_MOVE_GAIN_MULT: i32 = 2;
+const PREV_MOVE_GAIN_CAP: i32 = 600;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SearchParams {
@@ -597,42 +599,48 @@ impl<'a> Searcher<'a> {
     }
 
     /// Full piece-hierarchy threat masks: (pawn_threats, minor_or_less, rook_or_less).
+    /// `attacker` is the colour whose attacks are returned; the other colour is the mover.
     #[inline(always)]
-    fn opp_threat_masks(board: &Board) -> (u64, u64, u64) {
+    fn threat_masks_by(board: &Board, attacker: Color) -> (u64, u64, u64) {
         const FILE_A: u64 = 0x0101_0101_0101_0101;
         const FILE_H: u64 = 0x8080_8080_8080_8080;
-        let opp = board.side.flip().index();
-        let opp_p = board.pieces[opp][0];
-        let t_pawn = if board.side == Color::White {
-            ((opp_p & !FILE_H) >> 7) | ((opp_p & !FILE_A) >> 9)
+        let att = attacker.index();
+        let def = attacker.flip().index();
+        let att_p = board.pieces[att][0];
+        let t_pawn = if attacker == Color::White {
+            ((att_p & !FILE_A) << 7) | ((att_p & !FILE_H) << 9)
         } else {
-            ((opp_p & !FILE_A) << 7) | ((opp_p & !FILE_H) << 9)
+            ((att_p & !FILE_H) >> 7) | ((att_p & !FILE_A) >> 9)
         };
-        let us = board.side.index();
         // Only compute minor/rook attacks when we actually have rooks or queens!
-        let own_rq = board.pieces[us][3] | board.pieces[us][4];
-        if own_rq == 0 {
+        let def_rq = board.pieces[def][3] | board.pieces[def][4];
+        if def_rq == 0 {
             return (t_pawn, t_pawn, t_pawn);
         }
         let occ = board.all_occ;
         let mut t_minor = t_pawn;
-        let mut n = board.pieces[opp][1];
+        let mut n = board.pieces[att][1];
         while n != 0 {
             t_minor |= knight_attacks(pop_lsb(&mut n));
         }
-        let mut b = board.pieces[opp][2];
+        let mut b = board.pieces[att][2];
         while b != 0 {
             t_minor |= bishop_attacks(pop_lsb(&mut b), occ);
         }
-        if board.pieces[us][4] == 0 {
+        if board.pieces[def][4] == 0 {
             return (t_pawn, t_minor, t_minor);
         }
         let mut t_rook = t_minor;
-        let mut r = board.pieces[opp][3];
+        let mut r = board.pieces[att][3];
         while r != 0 {
             t_rook |= rook_attacks(pop_lsb(&mut r), occ);
         }
         (t_pawn, t_minor, t_rook)
+    }
+
+    #[inline(always)]
+    fn opp_threat_masks(board: &Board) -> (u64, u64, u64) {
+        Self::threat_masks_by(board, board.side.flip())
     }
 
     #[inline(always)]
@@ -1095,6 +1103,27 @@ impl<'a> Searcher<'a> {
         };
         self.raw_eval_stack[ply] = raw_eval;
         self.eval_stack[ply] = static_eval;
+
+        // Teach the previous move's quiet history from every node, not only from beta cutoffs.
+        // static_eval is ours; eval_stack[ply-1] was the previous mover's, so their eval gain is
+        // -(static_eval + eval_stack[ply-1]).
+        if ply >= 1 && !in_check && self.quiet_stack[ply - 1] && self.eval_stack[ply - 1] != -INF {
+            let prev = self.move_stack[ply - 1];
+            if prev != Move::NULL {
+                if let Some((_, p)) = self.piece_stack[ply - 1] {
+                    let gain = -(static_eval + self.eval_stack[ply - 1]);
+                    let bonus = (gain * PREV_MOVE_GAIN_MULT).clamp(-PREV_MOVE_GAIN_CAP, PREV_MOVE_GAIN_CAP);
+                    let them = board.side.flip().index();
+                    let threats = Self::threat_masks_by(board, board.side);
+                    let tm = Self::threats_for_piece(p.index(), threats);
+                    let ft = (((1u64 << prev.from()) & tm) != 0) as usize;
+                    let tt = (((1u64 << prev.to()) & tm) != 0) as usize;
+                    let slot = &mut self.state.history[them][prev.from()][prev.to()][ft][tt];
+                    let h = *slot as i32;
+                    *slot = (h + bonus - (h * bonus.abs()) / 16_384).clamp(-16_384, 16_384) as i16;
+                }
+            }
+        }
 
         let mut eval = static_eval;
         if !in_check && tt_bound != Bound::None && tt_score.abs() < MATE_BOUND {
