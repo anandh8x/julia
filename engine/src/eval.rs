@@ -717,7 +717,17 @@ impl JuliaEvaluator {
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
         let (hid_mg, hid_eg, sk_mg, sk_eg) = unsafe { self.forward_avx2(x_raw, p_sym, q_sym) };
 
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")))]
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "sse4.1",
+            not(all(target_feature = "avx2", target_feature = "fma"))
+        ))]
+        let (hid_mg, hid_eg, sk_mg, sk_eg) = unsafe { self.forward_sse41(x_raw, p_sym, q_sym) };
+
+        #[cfg(not(all(
+            target_arch = "x86_64",
+            any(target_feature = "sse4.1", all(target_feature = "avx2", target_feature = "fma"))
+        )))]
         let (hid_mg, hid_eg, sk_mg, sk_eg) = self.forward_scalar(x_raw, p_sym, q_sym);
 
         let base_mg = x_raw[0] * (self.mat_mg[0] as f32)
@@ -737,7 +747,10 @@ impl JuliaEvaluator {
         (s + 0.5_f32.copysign(s)) as i32
     }
 
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")))]
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        any(target_feature = "sse4.1", all(target_feature = "avx2", target_feature = "fma"))
+    )))]
     fn forward_scalar(&self, x_raw: &[f32; D_IN], p_sym: f32, q_sym: f32) -> (f32, f32, f32, f32) {
         let mut xq = [0i32; D_POS];
         for i in 0..D_POS {
@@ -1114,6 +1127,209 @@ impl JuliaEvaluator {
             _mm256_storeu_ps(buf_eg.as_mut_ptr(), sum_eg);
             _mm256_storeu_si256(skm_buf.as_mut_ptr() as *mut __m256i, sk_mg_acc);
             _mm256_storeu_si256(ske_buf.as_mut_ptr() as *mut __m256i, sk_eg_acc);
+        }
+        let hid_mg: f32 = buf_mg.iter().sum();
+        let hid_eg: f32 = buf_eg.iter().sum();
+        let sk_mg = (skm_buf.iter().sum::<i32>() as f32) * self.s_sk_mg_div32;
+        let sk_eg = (ske_buf.iter().sum::<i32>() as f32) * self.s_sk_eg_div32;
+        (hid_mg, hid_eg, sk_mg, sk_eg)
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse4.1",
+        not(all(target_feature = "avx2", target_feature = "fma"))
+    ))]
+    #[target_feature(enable = "sse4.1")]
+    unsafe fn forward_sse41(&self, x_raw: &[f32; D_IN], p_sym: f32, q_sym: f32) -> (f32, f32, f32, f32) {
+        use std::arch::x86_64::*;
+
+        #[repr(C, align(16))]
+        struct AlignedXp([f32; 72]);
+        let mut xp = AlignedXp([0.0; 72]);
+        xp.0[0] = x_raw[1];
+        xp.0[1] = x_raw[3];
+        xp.0[2] = x_raw[5];
+        xp.0[3] = x_raw[7];
+        xp.0[4] = x_raw[9];
+        xp.0[5..67].copy_from_slice(&x_raw[10..72]);
+
+        let lo_127 = _mm_set1_ps(-127.0);
+        let hi_127 = _mm_set1_ps(127.0);
+
+        #[repr(C, align(16))]
+        struct AlignedXq([i16; 72]);
+        let mut xq_buf = AlignedXq([0i16; 72]);
+
+        let (sk_mg_acc, sk_eg_acc) = unsafe {
+            let xp_ptr = xp.0.as_ptr();
+            let off_ptr = POS_OFFSET.as_ptr();
+            let inv_ptr = POS_INV_X32.as_ptr();
+
+            for c in 0..9 {
+                let idx = c * 8;
+                let xr0 = _mm_load_ps(xp_ptr.add(idx));
+                let xr1 = _mm_load_ps(xp_ptr.add(idx + 4));
+                let sc0 = _mm_mul_ps(_mm_sub_ps(xr0, _mm_loadu_ps(off_ptr.add(idx))), _mm_loadu_ps(inv_ptr.add(idx)));
+                let sc1 = _mm_mul_ps(_mm_sub_ps(xr1, _mm_loadu_ps(off_ptr.add(idx + 4))), _mm_loadu_ps(inv_ptr.add(idx + 4)));
+                let cl0 = _mm_min_ps(_mm_max_ps(sc0, lo_127), hi_127);
+                let cl1 = _mm_min_ps(_mm_max_ps(sc1, lo_127), hi_127);
+                let r0 = _mm_round_ps(cl0, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                let r1 = _mm_round_ps(cl1, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                let pk = _mm_packs_epi32(_mm_cvtps_epi32(r0), _mm_cvtps_epi32(r1));
+                _mm_store_si128(xq_buf.0.as_mut_ptr().add(idx) as *mut __m128i, pk);
+            }
+            for k in D_POS..72 {
+                *xq_buf.0.get_unchecked_mut(k) = 0;
+            }
+
+            let mut am = _mm_setzero_si128();
+            let mut ae = _mm_setzero_si128();
+            let xv_ptr = xq_buf.0.as_ptr() as *const __m128i;
+            let sm_ptr = self.skip_mg_i16.as_ptr() as *const __m128i;
+            let se_ptr = self.skip_eg_i16.as_ptr() as *const __m128i;
+            for c in 0..9 {
+                let xv = _mm_load_si128(xv_ptr.add(c));
+                am = _mm_add_epi32(am, _mm_madd_epi16(xv, _mm_load_si128(sm_ptr.add(c))));
+                ae = _mm_add_epi32(ae, _mm_madd_epi16(xv, _mm_load_si128(se_ptr.add(c))));
+            }
+            (am, ae)
+        };
+
+        let c_m3 = _mm_set1_ps(-3.0);
+        let c_p3 = _mm_set1_ps(3.0);
+        let c_27 = _mm_set1_ps(27.0);
+        let c_9 = _mm_set1_ps(9.0);
+        let c_127 = _mm_set1_ps(127.0);
+        let c_inv127 = _mm_set1_ps(1.0 / 127.0);
+        let c_two = _mm_set1_ps(2.0);
+
+        macro_rules! sse_fast_tanh {
+            ($x:expr) => {{
+                let xc = _mm_min_ps(_mm_max_ps($x, c_m3), c_p3);
+                let x2 = _mm_mul_ps(xc, xc);
+                let num = _mm_mul_ps(xc, _mm_add_ps(c_27, x2));
+                let den = _mm_add_ps(_mm_mul_ps(c_9, x2), c_27);
+                let r0 = _mm_rcp_ps(den);
+                let r1 = _mm_mul_ps(r0, _mm_sub_ps(c_two, _mm_mul_ps(den, r0)));
+                _mm_mul_ps(num, r1)
+            }};
+        }
+
+        let _ = q_sym;
+        #[repr(C, align(16))]
+        struct AlignedZf([i16; 32]);
+        let mut zf_buf = AlignedZf([0i16; 32]);
+
+        unsafe {
+            let mut a0 = _mm_load_si128(self.bu_i32.as_ptr() as *const __m128i);
+            let mut a1 = _mm_load_si128(self.bu_i32.as_ptr().add(4) as *const __m128i);
+            let xpair_ptr = xq_buf.0.as_ptr() as *const i32;
+            for p in 0..D_POS_PAIRS {
+                let xp = _mm_set1_epi32(*xpair_ptr.add(p));
+                let wp = self.u_blocks.get_unchecked(p).as_ptr() as *const __m128i;
+                a0 = _mm_add_epi32(a0, _mm_madd_epi16(xp, _mm_load_si128(wp)));
+                a1 = _mm_add_epi32(a1, _mm_madd_epi16(xp, _mm_load_si128(wp.add(1))));
+            }
+
+            let su = _mm_set1_ps(self.s_u_div32);
+            let zf0 = sse_fast_tanh!(_mm_mul_ps(_mm_cvtepi32_ps(a0), su));
+            let zf1 = sse_fast_tanh!(_mm_mul_ps(_mm_cvtepi32_ps(a1), su));
+            let zq0 = _mm_mul_ps(
+                _mm_round_ps(_mm_min_ps(_mm_max_ps(_mm_mul_ps(zf0, c_127), lo_127), hi_127), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC),
+                c_inv127,
+            );
+            let zq1 = _mm_mul_ps(
+                _mm_round_ps(_mm_min_ps(_mm_max_ps(_mm_mul_ps(zf1, c_127), lo_127), hi_127), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC),
+                c_inv127,
+            );
+
+            let mut zq_arr = [0.0f32; 8];
+            _mm_storeu_ps(zq_arr.as_mut_ptr(), zq0);
+            _mm_storeu_ps(zq_arr.as_mut_ptr().add(4), zq1);
+            let r1_0 = _mm_setr_ps(zq_arr[7], zq_arr[0], zq_arr[1], zq_arr[2]);
+            let r1_1 = _mm_setr_ps(zq_arr[3], zq_arr[4], zq_arr[5], zq_arr[6]);
+            let r2_0 = _mm_setr_ps(zq_arr[6], zq_arr[7], zq_arr[0], zq_arr[1]);
+            let r2_1 = _mm_setr_ps(zq_arr[2], zq_arr[3], zq_arr[4], zq_arr[5]);
+            let vp = _mm_set1_ps(p_sym);
+
+            macro_rules! store_8_i16 {
+                ($v0:expr, $v1:expr, $off:expr) => {{
+                    let s0 = _mm_round_ps(_mm_min_ps(_mm_max_ps(_mm_mul_ps($v0, c_127), lo_127), hi_127), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    let s1 = _mm_round_ps(_mm_min_ps(_mm_max_ps(_mm_mul_ps($v1, c_127), lo_127), hi_127), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    let pk = _mm_packs_epi32(_mm_cvtps_epi32(s0), _mm_cvtps_epi32(s1));
+                    _mm_store_si128(zf_buf.0.as_mut_ptr().add($off) as *mut __m128i, pk);
+                }};
+            }
+            store_8_i16!(zq0, zq1, 0);
+            store_8_i16!(_mm_mul_ps(zq0, vp), _mm_mul_ps(zq1, vp), 8);
+            store_8_i16!(_mm_mul_ps(zq0, r1_0), _mm_mul_ps(zq1, r1_1), 16);
+            store_8_i16!(_mm_mul_ps(zq0, r2_0), _mm_mul_ps(zq1, r2_1), 24);
+        }
+
+        let inv_scale = _mm_set1_ps(PRE_INV_SCALE);
+        let mut sum_mg = _mm_setzero_ps();
+        let mut sum_eg = _mm_setzero_ps();
+        let wo_mg_ptr = self.wo_mg_f32.as_ptr();
+        let wo_eg_ptr = self.wo_eg_f32.as_ptr();
+        let bf_ptr = self.bf_i32.as_ptr();
+        let zpair_ptr = zf_buf.0.as_ptr() as *const i32;
+
+        macro_rules! tanh_dot4 {
+            ($acc:expr, $idx:expr) => {{
+                let pre = _mm_mul_ps(_mm_cvtepi32_ps($acc), inv_scale);
+                let hf = sse_fast_tanh!(pre);
+                let hq = _mm_round_ps(_mm_mul_ps(hf, c_127), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                sum_mg = _mm_add_ps(sum_mg, _mm_mul_ps(hq, _mm_load_ps(wo_mg_ptr.add($idx))));
+                sum_eg = _mm_add_ps(sum_eg, _mm_mul_ps(hq, _mm_load_ps(wo_eg_ptr.add($idx))));
+            }};
+        }
+
+        for blk in 0..4 {
+            let j = blk * 32;
+            unsafe {
+                let mut a0 = _mm_load_si128(bf_ptr.add(j) as *const __m128i);
+                let mut a1 = _mm_load_si128(bf_ptr.add(j + 4) as *const __m128i);
+                let mut a2 = _mm_load_si128(bf_ptr.add(j + 8) as *const __m128i);
+                let mut a3 = _mm_load_si128(bf_ptr.add(j + 12) as *const __m128i);
+                let mut a4 = _mm_load_si128(bf_ptr.add(j + 16) as *const __m128i);
+                let mut a5 = _mm_load_si128(bf_ptr.add(j + 20) as *const __m128i);
+                let mut a6 = _mm_load_si128(bf_ptr.add(j + 24) as *const __m128i);
+                let mut a7 = _mm_load_si128(bf_ptr.add(j + 28) as *const __m128i);
+
+                let block_ptr = self.wf_blocks.0.get_unchecked(blk);
+                for p in 0..K_EFF_PAIRS {
+                    let zp = _mm_set1_epi32(*zpair_ptr.add(p));
+                    let row = block_ptr.get_unchecked(p).as_ptr() as *const __m128i;
+                    a0 = _mm_add_epi32(a0, _mm_madd_epi16(zp, _mm_load_si128(row)));
+                    a1 = _mm_add_epi32(a1, _mm_madd_epi16(zp, _mm_load_si128(row.add(1))));
+                    a2 = _mm_add_epi32(a2, _mm_madd_epi16(zp, _mm_load_si128(row.add(2))));
+                    a3 = _mm_add_epi32(a3, _mm_madd_epi16(zp, _mm_load_si128(row.add(3))));
+                    a4 = _mm_add_epi32(a4, _mm_madd_epi16(zp, _mm_load_si128(row.add(4))));
+                    a5 = _mm_add_epi32(a5, _mm_madd_epi16(zp, _mm_load_si128(row.add(5))));
+                    a6 = _mm_add_epi32(a6, _mm_madd_epi16(zp, _mm_load_si128(row.add(6))));
+                    a7 = _mm_add_epi32(a7, _mm_madd_epi16(zp, _mm_load_si128(row.add(7))));
+                }
+                tanh_dot4!(a0, j);
+                tanh_dot4!(a1, j + 4);
+                tanh_dot4!(a2, j + 8);
+                tanh_dot4!(a3, j + 12);
+                tanh_dot4!(a4, j + 16);
+                tanh_dot4!(a5, j + 20);
+                tanh_dot4!(a6, j + 24);
+                tanh_dot4!(a7, j + 28);
+            }
+        }
+
+        let mut buf_mg = [0.0f32; 4];
+        let mut buf_eg = [0.0f32; 4];
+        let mut skm_buf = [0i32; 4];
+        let mut ske_buf = [0i32; 4];
+        unsafe {
+            _mm_storeu_ps(buf_mg.as_mut_ptr(), sum_mg);
+            _mm_storeu_ps(buf_eg.as_mut_ptr(), sum_eg);
+            _mm_storeu_si128(skm_buf.as_mut_ptr() as *mut __m128i, sk_mg_acc);
+            _mm_storeu_si128(ske_buf.as_mut_ptr() as *mut __m128i, sk_eg_acc);
         }
         let hid_mg: f32 = buf_mg.iter().sum();
         let hid_eg: f32 = buf_eg.iter().sum();
