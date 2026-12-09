@@ -1154,7 +1154,9 @@ impl<'a> Searcher<'a> {
                 if cached_eval.is_none() {
                     self.tt.store(board.hash, Move::NULL, 0, raw_eval, 0, Bound::None, tt_pv, self.tt_age);
                 }
-                return eval;
+                // Fail-soft, but blended towards beta: returning the full eval overstates the
+                // certainty of a cutoff that was never searched.
+                return (eval + beta) / 2;
             }
         }
 
