@@ -68,6 +68,125 @@ def pick_device() -> torch.device:
 
 DEVICE = pick_device()
 
+# --- Phase 4: optional Gen-3 move-ranking loss (set RANK_LAMBDA>0 to enable) ----------
+# The architecture is unchanged: only the loss gains a listwise term over sibling moves
+# from the same root, so RANK_LAMBDA=0 reproduces the shipped recipe exactly.
+GEN3_NPZ = os.environ.get("GEN3_NPZ", "data/gen3_ranking_sf19.npz")
+RANK_LAMBDA = float(os.environ.get("RANK_LAMBDA", "0.0"))
+RANK_SCALE = float(os.environ.get("RANK_SCALE", "100.0"))  # cp per unit of normalised gap
+RANK_MAX_GAP = float(os.environ.get("RANK_MAX_GAP", "400.0"))  # cap on Stockfish's target gap
+RANK_BATCH = int(os.environ.get("RANK_BATCH", "1024"))
+RANK_MIN_SPREAD = float(os.environ.get("RANK_MIN_SPREAD", "25.0"))
+RANK_HOLDOUT = int(os.environ.get("RANK_HOLDOUT", "4000"))
+RANK_TOP_K = 4
+
+
+def load_gen3_ranking() -> dict | None:
+    """Root-grouped child positions labelled by Stockfish 19 (depth 12), or None if disabled."""
+    if RANK_LAMBDA <= 0.0 or not os.path.exists(GEN3_NPZ):
+        return None
+    z = np.load(GEN3_NPZ)
+    x_dense = z["x_dense"].astype(np.float32)
+    stm = z["stm"].astype(np.int64)
+    phase = z["phase"].astype(np.float32)
+    cp_white = z["cp_white"].astype(np.float32)
+    root_stm = z["root_stm"].astype(np.int64)
+    root_id = z["root_id"].astype(np.int64)
+
+    order = np.argsort(root_id, kind="stable")
+    rid = root_id[order]
+    groups, start = [], 0
+    for i in range(1, len(rid) + 1):
+        if i == len(rid) or rid[i] != rid[start]:
+            if i - start == RANK_TOP_K:
+                groups.append(order[start:i])
+            start = i
+    if not groups:
+        return None
+    groups = np.array(groups, dtype=np.int64)
+
+    # Both Stockfish's cp_white and the student's output are WHITE-perspective, so the same
+    # sign converts each to the root side-to-move's perspective.
+    rst = root_stm[groups[:, 0]]
+    sign = np.where(rst == 1, 1.0, -1.0).astype(np.float32)
+    u = cp_white[groups] * sign[:, None]
+    keep = (u.max(1) - u.min(1)) >= RANK_MIN_SPREAD
+    groups, u, sign = groups[keep], u[keep], sign[keep]
+
+    off_p = OFFSET_V50[POS_COLS][None, :]
+    scl_p = SCALE_V50[POS_COLS][None, :]
+    xpos = ((x_dense[:, POS_COLS] - off_p) / scl_p).astype(np.float32)
+
+    # Hold out the tail roots so RankAgree is measured on data the student never trains on.
+    n_va = min(RANK_HOLDOUT, len(groups) // 5)
+    groups_tr, groups_va = groups[: len(groups) - n_va], groups[len(groups) - n_va :]
+    u_tr, u_va = u[: len(u) - n_va], u[len(u) - n_va :]
+    sign_tr, sign_va = sign[: len(sign) - n_va], sign[len(sign) - n_va :]
+    print(
+        f"Gen-3 ranking: {len(groups_tr):,} train + {len(groups_va):,} held-out roots "
+        f"x {RANK_TOP_K} children (spread >= {RANK_MIN_SPREAD} cp)",
+        flush=True,
+    )
+    return {
+        "x_raw10": torch.from_numpy(x_dense[:, :10]),
+        "x_pos": torch.from_numpy(xpos),
+        "stm": torch.from_numpy(stm),
+        "phase": torch.from_numpy(phase),
+        "groups": torch.from_numpy(groups_tr),
+        "u": torch.from_numpy(u_tr),
+        "sign": torch.from_numpy(sign_tr),
+        "groups_va": torch.from_numpy(groups_va),
+        "u_va": torch.from_numpy(u_va),
+        "sign_va": torch.from_numpy(sign_va),
+    }
+
+
+def rank_loss(model, rk: dict, gidx: torch.Tensor, use_qat: bool) -> torch.Tensor:
+    """Pairwise hinge ranking loss over sibling moves from the same root.
+
+    For every sibling pair, require the student's score gap to reach at least Stockfish's
+    gap (capped at RANK_MAX_GAP), scaled so a fully satisfied pair costs 0 and a pair the
+    student ranks backwards costs up to 1. A hinge is used rather than softplus so the
+    push stays constant until the margin is met instead of decaying while the student is
+    still confidently wrong.
+    """
+    g = rk["groups"][gidx].reshape(-1)
+    out = model(rk["x_raw10"][g].to(DEVICE), rk["x_pos"][g].to(DEVICE), rk["stm"][g].to(DEVICE), rk["phase"][g].to(DEVICE), qat=use_qat)
+    s = out.reshape(-1, RANK_TOP_K) * rk["sign"][gidx].to(DEVICE)[:, None]
+    u = rk["u"][gidx].to(DEVICE)
+    cap = RANK_MAX_GAP / RANK_SCALE
+
+    terms = []
+    for i in range(RANK_TOP_K):
+        for j in range(i + 1, RANK_TOP_K):
+            du = u[:, i] - u[:, j]
+            sign = torch.sign(du)
+            margin = torch.clamp(du.abs(), max=RANK_MAX_GAP) / RANK_SCALE
+            sgap = sign * (s[:, i] - s[:, j]) / RANK_SCALE
+            terms.append(F.relu(margin - sgap) / cap)
+    return torch.stack(terms, dim=1).mean()
+
+
+@torch.no_grad()
+def rank_agreement(model, rk: dict, n_eval: int = 8192) -> float:
+    """Fraction of held-out sibling pairs whose student ordering matches Stockfish's."""
+    groups, u_all, sign_all = rk["groups_va"], rk["u_va"], rk["sign_va"]
+    n = min(n_eval, groups.shape[0])
+    gidx = torch.arange(n)
+    g = groups[gidx].reshape(-1)
+    out = model(rk["x_raw10"][g].to(DEVICE), rk["x_pos"][g].to(DEVICE), rk["stm"][g].to(DEVICE), rk["phase"][g].to(DEVICE), qat=True)
+    s = (out.reshape(-1, RANK_TOP_K) * sign_all[gidx].to(DEVICE)[:, None]).cpu().numpy()
+    u = u_all[gidx].numpy()
+    ok = tot = 0
+    for i in range(RANK_TOP_K):
+        for j in range(i + 1, RANK_TOP_K):
+            du = u[:, i] - u[:, j]
+            ds = s[:, i] - s[:, j]
+            m = np.abs(du) >= RANK_MIN_SPREAD
+            tot += int(m.sum())
+            ok += int((np.sign(du[m]) == np.sign(ds[m])).sum())
+    return ok / max(tot, 1)
+
 
 def board_to_record(b: chess.Board) -> tuple[np.ndarray, int, int]:
     feats = np.full(32, 768, dtype=np.uint16)
@@ -226,6 +345,8 @@ def build_gen2_onpolicy() -> dict[str, np.ndarray]:
 
 def main() -> int:
     t0 = time.perf_counter()
+    if RANK_LAMBDA > 0.0 and not os.path.exists(GEN3_NPZ):
+        raise SystemExit(f"RANK_LAMBDA={RANK_LAMBDA} but Gen-3 ranking data {GEN3_NPZ} does not exist")
     g2 = build_gen2_onpolicy()
 
     print(f"\nLoading base data/clean_quiescent_all.npz + Gen-2 on-policy ({len(g2['cp']):,} boards) on {DEVICE}...", flush=True)
@@ -374,6 +495,12 @@ def main() -> int:
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1e-4)
 
         tB = time.perf_counter()
+        rk = load_gen3_ranking()
+        if RANK_LAMBDA > 0.0 and rk is None:
+            raise SystemExit(f"RANK_LAMBDA={RANK_LAMBDA} but no usable Gen-3 ranking data at {GEN3_NPZ}")
+        n_rank = 0 if rk is None else rk["groups"].shape[0]
+        rank_perm = torch.randperm(n_rank) if n_rank > RANK_BATCH else torch.arange(n_rank)
+        rank_ptr = 0
         for ep in range(epochs):
             if ep == qat_start:
                 model.init_lsq_scales()
@@ -391,6 +518,10 @@ def main() -> int:
                 pred = model(xr, xp, st, ph, qat=use_qat)
                 p_wdl = torch.sigmoid(pred / 400.0)
                 loss = (wb * (0.5 * ((p_wdl - t_b) ** 2) * 16.0 + 0.5 * F.binary_cross_entropy(p_wdl.clamp(1e-6, 1.0 - 1e-6), t_b, reduction="none"))).mean()
+                if rk is not None:
+                    gidx = rank_perm[rank_ptr : rank_ptr + RANK_BATCH]
+                    rank_ptr = (rank_ptr + RANK_BATCH) % max(1, n_rank - RANK_BATCH)
+                    loss = loss + RANK_LAMBDA * rank_loss(model, rk, gidx, use_qat)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 opt.step()
@@ -406,9 +537,10 @@ def main() -> int:
         g2_pred = eval_exact_984b(blob, g2_x_va, g2_stm_va, g2_ph_va, "pz_r1_r2")
         g2_wdl = float(np.sqrt(np.mean((1.0 / (1.0 + np.exp(-np.clip(g2_pred, -3000, 3000) / 400.0)) - g2_wdl_t) ** 2)))
         g2_rmse = float(np.sqrt(np.mean((g2_pred - g2_cp_va) ** 2)))
+        rank_str = f" | RankAgree={rank_agreement(model, rk):.4f}" if rk is not None else ""
         print(
             f"  [Restart {restart+1}/3] Gen2-984B [{time.perf_counter()-tB:4.1f}s]: "
-            f"WDL={wdl_sim:.5f} eng={wdl_eng:.5f} | OnPolicy_WDL={g2_wdl:.5f} (RMSE={g2_rmse:.2f} vs old {old_g2_rmse:.2f}) | "
+            f"WDL={wdl_sim:.5f} eng={wdl_eng:.5f} | OnPolicy_WDL={g2_wdl:.5f} (RMSE={g2_rmse:.2f} vs old {old_g2_rmse:.2f}){rank_str} | "
             f"MatMG={meta['mat_mg']} EG={meta['mat_eg']} tempo={meta['tempo']}",
             flush=True,
         )
@@ -418,12 +550,10 @@ def main() -> int:
             best_blob = blob
             best_meta = meta
 
-    # Backup Gen-1 model before overwriting
-    with open("/tmp/julia_984b_gen1_backup.jnet", "wb") as f:
-        f.write(old_blob)
-    with open("engine/assets/julia_984b.jnet", "wb") as f:
+    out_model = os.environ.get("JULIA_OUT", "engine/assets/julia_984b.jnet")
+    with open(out_model, "wb") as f:
         f.write(best_blob)
-    print(f"\nSaved Gen-2 On-Policy 984-byte Julia model to engine/assets/julia_984b.jnet")
+    print(f"\nSaved {out_model} (RANK_LAMBDA={RANK_LAMBDA})")
 
     parity = []
     picks = []
