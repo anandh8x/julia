@@ -2,7 +2,7 @@
 
 A Rust UCI chess engine powered by a **984-byte (`< 1 KB`)** neural evaluation model — with **no Piece-Square Tables** and **no hardcoded evaluation weights or piece values** in the engine.
 
-Instead of storing a large network on disk, Julia stores a compact INT8 bottleneck and readout (`984 bytes` total in `engine/assets/julia_984b.jnet`) and procedurally synthesizes its fixed `32 × 128` hidden layer at startup (`< 3 ms`) from a 24-byte Mandelbrot boundary seed (inspired by procedural fractal weight synthesis). Paired with a custom AVX-VNNI alpha-beta search engine, Julia reaches **2897 ± 43 Elo (1T)** and **3082 ± 51 Elo (6T)** against Stockfish 19's `UCI_Elo` anchors and solves **95.8%** of DeepMind's 10,000-puzzle benchmark.
+Instead of storing a large network on disk, Julia stores a compact INT8 bottleneck and readout (`984 bytes` total in `engine/assets/julia_984b.jnet`) and procedurally synthesizes its fixed `32 × 128` hidden layer at startup (`< 3 ms`) from a 24-byte Mandelbrot boundary seed (inspired by procedural fractal weight synthesis). Paired with a custom AVX-VNNI / SSE4.1 alpha-beta search engine, Julia reaches **2921 ± 28 Elo (1T)** and **3100 ± 63 Elo (6T)** against Stockfish 19's `UCI_Elo` anchors and solves **95.8%** of DeepMind's 10,000-puzzle benchmark.
 
 <p align="center">
   <img src="results/julia_vs_sf3100.gif" alt="Julia 1.0 checkmating Stockfish 19 at UCI_Elo 3100" width="840" />
@@ -17,11 +17,11 @@ Instead of storing a large network on disk, Julia stores a compact INT8 bottlene
 | Metric | Julia 1.0 |
 | --- | --- |
 | Persistent evaluation model size (`julia_984b.jnet`) | **984 bytes** |
-| Elo vs Stockfish 19 (`UCI_Elo`, fair 1T vs 1T, 200 games, `5+0.05`) | **2897.0 ± 42.8** |
+| Elo vs Stockfish 19 (`UCI_Elo`, fair 1T vs 1T, 600 games, `5+0.05`) | **2920.6 ± 28.1** |
 | Elo vs Stockfish 19 (`UCI_Elo`, 1T @ 1M nodes / ~0.65s per move, 60 games) | **3070.4 ± 69.1** |
-| Elo vs Stockfish 19 (`UCI_Elo`, 6T vs 1T, 120 games, `5+0.05`) | **3082.4 ± 51.2** |
+| Elo vs Stockfish 19 (`UCI_Elo`, 6T vs 1T, 120 games, `5+0.05`) | **3100.0 ± 62.6** |
 | DeepMind puzzle set (10,000 Lichess puzzles, exact-sequence match, `depth 12`, 1T) | **95.78%** (9,578 / 10,000) |
-| Throughput (`bench` depth 11, x86 AVX-VNNI) | **~1.54 MN/s (1T)** · **~7.4–10.9 MN/s (6T)** |
+| Throughput (`bench` depth 11, x86 AVX-VNNI) | **~1.69 MN/s (1T)** · **~7.64 MN/s (6T)** |
 
 <p align="center">
   <img src="results/julia_benchmarks.png" alt="Chess Strength vs Model Size — Julia 1.0 (984 bytes) vs Standard Engines" width="840" />
@@ -40,11 +40,12 @@ Instead of storing a large network on disk, Julia stores a compact INT8 bottlene
 
 | Setup | Opponent | Games | W – D – L | Score | Elo Diff | PGN |
 | --- | --- | ---: | :---: | ---: | ---: | --- |
-| 1T vs 1T | SF19 `UCI_Elo=2900` | 100 | 33 – 26 – 41 | 46.00% | -27.9 ± 57.3 | [`julia_1T_vs_sf2900_100g.pgn`](results/julia_1T_vs_sf2900_100g.pgn) |
-| 1T vs 1T | SF19 `UCI_Elo=2950` | 100 | 37 – 18 – 45 | 46.00% | -27.9 ± 63.0 | [`julia_1T_vs_sf2950_100g.pgn`](results/julia_1T_vs_sf2950_100g.pgn) |
-| 6T vs 1T | SF19 `UCI_Elo=3050` | 40 | 19 – 10 – 11 | **60.00%** | +70.4 ± 94.3 | [`julia_6T_vs_sf3050_40g.pgn`](results/julia_6T_vs_sf3050_40g.pgn) |
-| 6T vs 1T | SF19 `UCI_Elo=3100` | 40 | 15 – 13 – 12 | **53.75%** | +26.1 ± 93.7 | [`julia_6T_vs_sf3100_40g.pgn`](results/julia_6T_vs_sf3100_40g.pgn) |
-| 6T vs 1T | SF19 `UCI_Elo=3150` | 40 | 7 – 9 – 24 | 28.75% | -157.7 ± 122.3 | [`julia_6T_vs_sf3150_40g.pgn`](results/julia_6T_vs_sf3150_40g.pgn) |
+| 1T vs 1T | SF19 `UCI_Elo=2900` | 200 | 80 – 50 – 70 | **52.50%** | +17.4 ± 42.0 | [`julia_1T_vs_sf2900_200g.pgn`](results/julia_1T_vs_sf2900_200g.pgn) |
+| 1T vs 1T | SF19 `UCI_Elo=2950` | 200 | 60 – 52 – 88 | 43.00% | -49.0 ± 42.0 | [`julia_1T_vs_sf2950_200g.pgn`](results/julia_1T_vs_sf2950_200g.pgn) |
+| 1T vs 1T | SF19 `UCI_Elo=3000` | 200 | 52 – 64 – 84 | 42.00% | -56.1 ± 40.3 | [`julia_1T_vs_sf3000_200g.pgn`](results/julia_1T_vs_sf3000_200g.pgn) |
+| 6T vs 1T | SF19 `UCI_Elo=3050` | 40 | 15 – 12 – 13 | **52.50%** | +17.4 ± 93.5 | [`julia_6T_vs_sf3050_40g.pgn`](results/julia_6T_vs_sf3050_40g.pgn) |
+| 6T vs 1T | SF19 `UCI_Elo=3100` | 40 | 12 – 17 – 11 | **51.25%** | +8.7 ± 84.3 | [`julia_6T_vs_sf3100_40g.pgn`](results/julia_6T_vs_sf3100_40g.pgn) |
+| 6T vs 1T | SF19 `UCI_Elo=3150` | 40 | 13 – 11 – 16 | 46.25% | -26.1 ± 95.4 | [`julia_6T_vs_sf3150_40g.pgn`](results/julia_6T_vs_sf3150_40g.pgn) |
 
 Aggregate Elo ratings are computed via Bradley-Terry logistic MLE over the Stockfish 19 anchor matches (`results/benchmark_results.json`).
 
@@ -65,8 +66,8 @@ Different chess projects optimize for completely different constraints (model we
 
 | Engine / Model | Paradigm | Neural Weights / Binary | Reported Strength | DeepMind Puzzles | Notes |
 | --- | --- | --- | --- | ---: | --- |
-| **Julia 1.0 (1T)** | Alpha-beta + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **2897 ± 43** (5+0.05) · **3070** (0.65s/mv) | **95.8%** (d12) | 1 CPU core vs SF19 |
-| **Julia 1.0 (6T)** | Lazy SMP (6T) + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **3082 ± 51** vs SF19 (1T) | — | 6T vs 1T SF19 |
+| **Julia 1.0 (1T)** | Alpha-beta + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **2921 ± 28** (5+0.05) · **3070** (0.65s/mv) | **95.8%** (d12) | 1 CPU core vs SF19 |
+| **Julia 1.0 (6T)** | Lazy SMP (6T) + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **3100 ± 63** vs SF19 (1T) | — | 6T vs 1T SF19 |
 | **Stockfish 19** | Alpha-beta + NNUE (SFNNv16) | ~94 MB weights | 3649 CCRL 40/15 | ~99%+ | ~95,000× larger weights |
 | **Stockfish 16** | Alpha-beta + NNUE | ~40 MB weights | 3640 CCRL 40/15 | — | ~40,000× larger weights |
 | **Berserk 13** | Alpha-beta + NNUE | 24 MB weights | 3616 CCRL 40/15 | — | ~24,000× larger weights |
@@ -95,7 +96,7 @@ To keep the **984-byte** claim completely transparent:
 **Caveats:**
 - **Model size vs executable size:** Julia is a **sub-1KB neural evaluation model**, not a 1 KB executable.
 - **Handcrafted features + search:** Unlike searchless transformers trained on raw 64-square tokens, Julia extracts 72 unweighted bitboard features (mobility, passed pawns, king shield, hanging pieces, etc.) and uses a full PVS alpha-beta search with runtime history and residual correction tables.
-- **`UCI_Elo` calibration:** Stockfish 19's `UCI_Elo` scale is calibrated at 1 thread for Stockfish. The `2897 ± 43` figure is a fair **1T vs 1T** measurement; the `3082 ± 51` figure reflects **6T Lazy SMP vs 1T Stockfish** and is useful for multi-core scaling rather than equal-thread comparison.
+- **`UCI_Elo` calibration:** Stockfish 19's `UCI_Elo` scale is calibrated at 1 thread for Stockfish. The `2921 ± 28` figure is a fair **1T vs 1T** measurement (600 games); the `3100 ± 63` figure reflects **6T Lazy SMP vs 1T Stockfish** and is useful for multi-core scaling rather than equal-thread comparison.
 
 ---
 
@@ -164,11 +165,11 @@ Every byte of the flat binary file is allocated directly to weights (no header):
 ### 3. Training & Distillation
 
 - **Data curation (`scripts/build_clean_dataset.py`):** 4.34M deduplicated positions filtered through Rust legality checks, `!in_check`, and strict quiescence (`SEE < 50 cp`), removing high-material censoring bias.
-- **Teacher → Student distillation (`scripts/train_julia.py`, `scripts/distill_gen2.py`):** A 2-model 500K-parameter MLP teacher ensemble is trained in WDL space (`0.5 WDL-MSE + 0.5 WDL-BCE`) and distilled into the 984-byte student with LSQ quantization-aware training (QAT), followed by a Generation-2 on-policy pass over 15.7K Stockfish-19-labeled quiescent positions from Julia's own games.
+- **Teacher → Student distillation (`scripts/train_julia.py`, `scripts/distill_gen2.py`, `scripts/build_gen3_ranking.py`):** A 2-model 500K-parameter MLP teacher ensemble is trained in WDL space (`0.5 WDL-MSE + 0.5 WDL-BCE`) and distilled into the 984-byte student with LSQ quantization-aware training (QAT), followed by on-policy Stockfish-19 distillation and a **Gen-3 pairwise sibling-move ranking hinge loss** over 49K quiescent roots (196K SF19 depth-12 quiet child moves, `+29.6 ± 10.9 Elo` SPRT pass in the exact same 984 bytes).
 
 ### 4. Search (`engine/src/search.rs`)
 
-PVS alpha-beta with iterative deepening, aspiration windows, 4-bucket lockless TT, 4-stage move generation (TT → captures/ProbCut → killers/countermove → deferred quiets + bad captures), fractional-ply LMR (`1/1024` ply fixed-point), null-move pruning with verification, capped singular extensions, threat-indexed quiet history (pawn/minor/rook hierarchy), 6-ply continuation history, 9-table gravity-bounded residual correction history, and persistent-state Lazy SMP with depth-filtered voting.
+PVS alpha-beta with iterative deepening, aspiration windows, 4-bucket lockless TT, 4-stage move generation (TT → captures/ProbCut → killers/countermove → deferred quiets + bad captures), fractional-ply LMR (`1/1024` ply fixed-point), null-move pruning with verification, fail-soft blended RFP, capped singular extensions, threat-indexed quiet history (pawn/minor/rook hierarchy) with per-node prior-move eval-gain updates, 6-ply continuation history, 9-table gravity-bounded residual correction history, and persistent-state Lazy SMP with depth-filtered voting.
 
 ---
 

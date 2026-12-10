@@ -6,59 +6,66 @@
       "threads": 1,
       "model_bytes": 984,
       "zero_pst": true,
-      "elo": 2897.0,
-      "ci95_sf19_mle": 42.8,
-      "sf19_games": 200,
+      "elo": 2920.6,
+      "ci95_sf19_mle": 28.1,
+      "sf19_games": 600,
       "sf19_matches": [
         {
           "anchor": "SF19-2900",
-          "W": 33,
-          "D": 26,
-          "L": 41,
-          "score_pct": 46.0
+          "W": 80,
+          "D": 50,
+          "L": 70,
+          "score_pct": 52.5
         },
         {
           "anchor": "SF19-2950",
-          "W": 37,
-          "D": 18,
-          "L": 45,
-          "score_pct": 46.0
+          "W": 60,
+          "D": 52,
+          "L": 88,
+          "score_pct": 43.0
+        },
+        {
+          "anchor": "SF19-3000",
+          "W": 52,
+          "D": 64,
+          "L": 84,
+          "score_pct": 42.0
         }
       ],
-      "nps_bench": 1540000
+      "nps_bench": 1690000
     },
     {
       "name": "Julia 1.0 (6T)",
       "threads": 6,
       "model_bytes": 984,
       "zero_pst": true,
-      "elo": 3082.4,
-      "ci95_sf19_mle": 51.2,
+      "elo": 3100.0,
+      "ci95_sf19_mle": 62.6,
       "sf19_games": 120,
       "sf19_matches": [
         {
           "anchor": "SF19-3050",
-          "W": 19,
-          "D": 10,
-          "L": 11,
-          "score_pct": 60.0
+          "W": 15,
+          "D": 12,
+          "L": 13,
+          "score_pct": 52.5
         },
         {
           "anchor": "SF19-3100",
-          "W": 15,
-          "D": 13,
-          "L": 12,
-          "score_pct": 53.75
+          "W": 12,
+          "D": 17,
+          "L": 11,
+          "score_pct": 51.25
         },
         {
           "anchor": "SF19-3150",
-          "W": 7,
-          "D": 9,
-          "L": 24,
-          "score_pct": 28.75
+          "W": 13,
+          "D": 11,
+          "L": 16,
+          "score_pct": 46.25
         }
       ],
-      "nps_bench": 7430000
+      "nps_bench": 7640000
     }
   ],
   "engine": "Julia 1.0",
