@@ -128,6 +128,9 @@ def load_gen3_ranking() -> dict | None:
         flush=True,
     )
     return {
+        "x_dense_np": x_dense,
+        "stm_np": stm,
+        "phase_np": phase,
         "x_raw10": torch.from_numpy(x_dense[:, :10]),
         "x_pos": torch.from_numpy(xpos),
         "stm": torch.from_numpy(stm),
@@ -167,16 +170,14 @@ def rank_loss(model, rk: dict, gidx: torch.Tensor, use_qat: bool) -> torch.Tenso
     return torch.stack(terms, dim=1).mean()
 
 
-@torch.no_grad()
-def rank_agreement(model, rk: dict, n_eval: int = 8192) -> float:
-    """Fraction of held-out sibling pairs whose student ordering matches Stockfish's."""
+def rank_agreement(blob: bytes, rk: dict, n_eval: int = 8192) -> float:
+    """Fraction of held-out sibling pairs whose exported 984B ordering matches Stockfish's."""
     groups, u_all, sign_all = rk["groups_va"], rk["u_va"], rk["sign_va"]
     n = min(n_eval, groups.shape[0])
-    gidx = torch.arange(n)
-    g = groups[gidx].reshape(-1)
-    out = model(rk["x_raw10"][g].to(DEVICE), rk["x_pos"][g].to(DEVICE), rk["stm"][g].to(DEVICE), rk["phase"][g].to(DEVICE), qat=True)
-    s = (out.reshape(-1, RANK_TOP_K) * sign_all[gidx].to(DEVICE)[:, None]).cpu().numpy()
-    u = u_all[gidx].numpy()
+    g = groups[:n].reshape(-1).numpy()
+    out = eval_exact_984b(blob, rk["x_dense_np"][g], rk["stm_np"][g], rk["phase_np"][g], "pz_r1_r2")
+    s = out.reshape(n, RANK_TOP_K) * sign_all[:n].numpy()[:, None]
+    u = u_all[:n].numpy()
     ok = tot = 0
     for i in range(RANK_TOP_K):
         for j in range(i + 1, RANK_TOP_K):
@@ -538,7 +539,7 @@ def main() -> int:
         g2_pred = eval_exact_984b(blob, g2_x_va, g2_stm_va, g2_ph_va, "pz_r1_r2")
         g2_wdl = float(np.sqrt(np.mean((1.0 / (1.0 + np.exp(-np.clip(g2_pred, -3000, 3000) / 400.0)) - g2_wdl_t) ** 2)))
         g2_rmse = float(np.sqrt(np.mean((g2_pred - g2_cp_va) ** 2)))
-        rank_str = f" | RankAgree={rank_agreement(model, rk):.4f}" if rk is not None else ""
+        rank_str = f" | RankAgree={rank_agreement(blob, rk):.4f}" if rk is not None else ""
         print(
             f"  [Restart {restart+1}/3] Gen2-984B [{time.perf_counter()-tB:4.1f}s]: "
             f"WDL={wdl_sim:.5f} eng={wdl_eng:.5f} | OnPolicy_WDL={g2_wdl:.5f} (RMSE={g2_rmse:.2f} vs old {old_g2_rmse:.2f}){rank_str} | "

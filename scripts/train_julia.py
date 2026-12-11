@@ -113,8 +113,13 @@ class JuliaNet984B(nn.Module):
         self.seed = seed
         self.mode = mode
         Wf, bf = synthesize_fractal_weights(*seed, K_EFF, H_HIDDEN, aperture="harmonic_tripod", gamma=SYNTH_GAMMA, eff_fan_in=float(K_EFF))
+        wf_scale = 127.0 / max(abs(float(Wf.min())), abs(float(Wf.max())))
+        Wf_q = np.clip(np.round(Wf.astype(np.float64) * wf_scale), -127, 127) / wf_scale
+        bf_q = np.round(bf.astype(np.float64) * wf_scale * Z_Q_SCALE) / (wf_scale * Z_Q_SCALE)
         self.register_buffer("W_f", torch.from_numpy(Wf))
         self.register_buffer("b_f", torch.from_numpy(bf))
+        self.register_buffer("W_f_q", torch.from_numpy(Wf_q.astype(np.float32)))
+        self.register_buffer("b_f_q", torch.from_numpy(bf_q.astype(np.float32)))
 
         self.U = nn.Parameter(torch.randn(K_BOT, D_POS) * 0.12)
         self.b_u = nn.Parameter(torch.zeros(K_BOT))
@@ -178,7 +183,10 @@ class JuliaNet984B(nn.Module):
             zfq = torch.clamp(torch.round(zf * Z_Q_SCALE), -127.0, 127.0) / Z_Q_SCALE
             zf = zf + (zfq - zf).detach()
 
-        h = fast_tanh_t(F.linear(zf, self.W_f.T, self.b_f))
+        if qat:
+            h = fast_tanh_t(F.linear(zf, self.W_f_q.T, self.b_f_q))
+        else:
+            h = fast_tanh_t(F.linear(zf, self.W_f.T, self.b_f))
 
         if qat:
             hq = torch.clamp(torch.round(h * 127.0), -127.0, 127.0) / 127.0

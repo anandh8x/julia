@@ -41,8 +41,9 @@ DEFAULT_ROOT_PGNS = [
     ("results/julia_6T_vs_sf3050_40g.pgn", 2),
     ("results/julia_6T_vs_sf3100_40g.pgn", 2),
     ("results/julia_6T_vs_sf3150_40g.pgn", 2),
-    ("results/julia_1T_vs_sf2900_100g.pgn", 2),
-    ("results/julia_1T_vs_sf2950_100g.pgn", 2),
+    ("results/julia_1T_vs_sf2900_200g.pgn", 2),
+    ("results/julia_1T_vs_sf2950_200g.pgn", 2),
+    ("results/julia_1T_vs_sf3000_200g.pgn", 2),
 ]
 
 
@@ -72,12 +73,13 @@ def write_records(bin_path: str, boards: list[chess.Board]) -> None:
 
 def extract_root_fens(limit: int, root_pgns: list[tuple[str, int]]) -> list[str]:
     seen: set[str] = set()
-    fens: list[str] = []
+    games: list[list[str]] = []
+    total = 0
     for path, stride in root_pgns:
         if not os.path.exists(path):
             print(f"  (skip missing {path})", flush=True)
             continue
-        n_before = len(fens)
+        n_before = total
         with open(path, "r", errors="ignore") as f:
             while True:
                 g = chess.pgn.read_game(f)
@@ -85,6 +87,7 @@ def extract_root_fens(limit: int, root_pgns: list[tuple[str, int]]) -> list[str]
                     break
                 b = g.board()
                 ply = 0
+                gfens: list[str] = []
                 for mv in g.mainline_moves():
                     b.push(mv)
                     ply += 1
@@ -96,12 +99,18 @@ def extract_root_fens(limit: int, root_pgns: list[tuple[str, int]]) -> list[str]
                     if epd in seen:
                         continue
                     seen.add(epd)
-                    fens.append(b.fen())
-        print(f"  {path}: +{len(fens) - n_before:,} roots", flush=True)
+                    gfens.append(b.fen())
+                if gfens:
+                    games.append(gfens)
+                    total += len(gfens)
+        print(f"  {path}: +{total - n_before:,} roots", flush=True)
+    rng = random.Random(20261209)
+    rng.shuffle(games)
+    fens: list[str] = []
+    for gfens in games:
+        fens.extend(gfens)
         if len(fens) >= limit * 3:
             break
-    rng = random.Random(20261209)
-    rng.shuffle(fens)
     return fens[: limit * 3]
 
 
@@ -123,13 +132,13 @@ def score_white(sc: chess.engine.Score) -> float:
     return float(sc.score())
 
 
-def work_chunk(chunk: list[str], sf_bin: str) -> list[tuple[str, list[tuple[str, float]]]]:
+def work_chunk(chunk: list[tuple[int, str]], sf_bin: str) -> list[tuple[int, str, list[tuple[str, float]]]]:
     """root_fen -> [(child_fen, sf_white_score_of_child), ...] for the top-K quiet moves."""
     eng = chess.engine.SimpleEngine.popen_uci(sf_bin)
     eng.configure({"Threads": 1, "Hash": 16})
     out = []
     try:
-        for fen in chunk:
+        for ri, fen in chunk:
             b = chess.Board(fen)
             try:
                 infos = eng.analyse(b, chess.engine.Limit(depth=ROOT_PV_DEPTH), multipv=MPPV)
@@ -164,7 +173,7 @@ def work_chunk(chunk: list[str], sf_bin: str) -> list[tuple[str, list[tuple[str,
                 if not kids:
                     break
             if len(kids) == TOP_K:
-                out.append((fen, kids))
+                out.append((ri, fen, kids))
     finally:
         eng.quit()
     return out
@@ -208,12 +217,12 @@ def main() -> int:
     roots = filter_quiet_roots(raw, args.roots if not args.pilot else args.pilot, args.julia_bin)
     print(f"Using {len(roots):,} quiescent roots", flush=True)
 
-    n = len(roots)
+    indexed_roots = list(enumerate(roots))
     n_workers = args.workers
-    chunks = [roots[i::n_workers] for i in range(n_workers)]
+    chunks = [indexed_roots[i::n_workers] for i in range(n_workers)]
     print(f"Stockfish 19: root MultiPV={MPPV}@d{ROOT_PV_DEPTH}, children d{CHILD_DEPTH}, {n_workers} workers...", flush=True)
 
-    results: list[tuple[str, list[tuple[str, float]]]] = []
+    results: list[tuple[int, str, list[tuple[str, float]]]] = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as ex:
         futs = [ex.submit(work_chunk, ch, args.stockfish) for ch in chunks]
         done = 0
@@ -223,6 +232,7 @@ def main() -> int:
             el = time.perf_counter() - t0
             print(f"  worker {done}/{n_workers} done | roots so far {len(results):,} | {el:.0f}s", flush=True)
 
+    results.sort(key=lambda t: t[0])
     print(f"Labeled {len(results):,} roots ({len(results) * TOP_K:,} children) in {time.perf_counter()-t0:.0f}s", flush=True)
     if args.pilot:
         return 0
@@ -232,7 +242,7 @@ def main() -> int:
     root_stm: list[int] = []
     rank: list[int] = []
     cp_white: list[float] = []
-    for gi, (rfen, kids) in enumerate(results):
+    for gi, (_, rfen, kids) in enumerate(results):
         rb = chess.Board(rfen)
         rst = 1 if rb.turn == chess.WHITE else 0
         for k, (cfen, sc) in enumerate(kids):
