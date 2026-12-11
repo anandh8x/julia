@@ -695,11 +695,11 @@ impl JuliaEvaluator {
         } else {
             0u64
         };
-        let eval_key = (board.pawn_hash ^ board.non_pawn_hash[0] ^ board.non_pawn_hash[1] ^ side_salt) | 1;
+        let eval_key = board.pawn_hash ^ board.non_pawn_hash[0] ^ board.non_pawn_hash[1] ^ side_salt;
         let idx = (eval_key as usize) & (EVAL_CACHE_SIZE - 1);
-        let key_hi = eval_key & !0xFFFFu64;
+        let key_hi = (eval_key & !0xFFFFu64) | (1u64 << 63);
         let entry = eval_cache.entries[idx];
-        if (entry & !0xFFFFu64) == key_hi && entry != 0 {
+        if (entry & !0xFFFFu64) == key_hi {
             return (entry as u16) as i16 as i32;
         }
         let (x_raw, phase) = extract_72_features_cached(board, pawn_cache);
@@ -1528,7 +1528,7 @@ fn extract_72_features_impl(board: &Board, pawn_cache: Option<&mut PawnCache>) -
     const INV_7: f32 = 1.0 / 7.0;
 
     let p_salt = if us == Color::Black { 0xA5A5_5A5A_1234_5678u64 } else { 0u64 };
-    let pawn_key = (board.pawn_hash ^ p_salt) | 1;
+    let pawn_key = (board.pawn_hash ^ p_salt) | (1u64 << 63);
     let computed_pe;
     let pe: &PawnCacheEntry = if let Some(pc) = pawn_cache {
         let p_idx = (pawn_key as usize) & (PAWN_CACHE_SIZE - 1);
@@ -2042,5 +2042,25 @@ mod tests {
             let mut fresh_eval = EvalCache::new();
             assert_eq!(ev.evaluate_search_cached(&board, &mut fresh_eval, &mut pawn_cache), expected);
         }
+    }
+
+    #[test]
+    fn test_eval_and_pawn_caches_use_even_and_odd_slots() {
+        let ev = evaluator();
+        let mut eval_cache = EvalCache::new();
+        let mut pawn_cache = PawnCache::new();
+        let json_str = include_str!("../assets/parity_cases.json");
+        for block in json_str.split("\"fen\": \"").skip(1) {
+            let fen = block.split('"').next().unwrap();
+            let board = Board::from_fen(fen).unwrap();
+            let _ = ev.evaluate_search_cached(&board, &mut eval_cache, &mut pawn_cache);
+        }
+        let eval_even = eval_cache.entries.iter().enumerate().filter(|(i, e)| i % 2 == 0 && **e != 0).count();
+        let eval_odd = eval_cache.entries.iter().enumerate().filter(|(i, e)| i % 2 == 1 && **e != 0).count();
+        assert!(eval_even > 0 && eval_odd > 0, "EvalCache must use both even ({eval_even}) and odd ({eval_odd}) slots");
+
+        let pawn_even = pawn_cache.entries.iter().enumerate().filter(|(i, e)| i % 2 == 0 && e.key != 0).count();
+        let pawn_odd = pawn_cache.entries.iter().enumerate().filter(|(i, e)| i % 2 == 1 && e.key != 0).count();
+        assert!(pawn_even > 0 && pawn_odd > 0, "PawnCache must use both even ({pawn_even}) and odd ({pawn_odd}) slots");
     }
 }

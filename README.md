@@ -122,7 +122,7 @@ cargo build --release
 
 `cargo test --release` verifies:
 - `julia_984b.jnet` is strictly `< 1,000` bytes (`984 B`),
-- bit-exact Rust/Python evaluator parity across 20 positions spanning opening, middlegame, and endgame (`engine/assets/parity_cases.json`),
+- verified Rust/Python evaluator parity across 20 positions spanning opening, middlegame, and endgame (`engine/assets/parity_cases.json`),
 - cached vs uncached evaluation equality,
 - exact capture/quiet move-generation partitioning, `perft` + Zobrist hash consistency, SEE, and search smoke tests.
 

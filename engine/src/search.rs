@@ -856,6 +856,19 @@ impl<'a> Searcher<'a> {
         (list.moves[start], best_s, qhists[start])
     }
 
+    fn has_legal_move(board: &mut Board) -> bool {
+        let mut list = MoveList::new();
+        generate_pseudo_legal(board, &mut list);
+        for i in 0..list.len {
+            let mv = list.moves[i];
+            if board.make_move(mv) {
+                board.unmake_move(mv);
+                return true;
+            }
+        }
+        false
+    }
+
     fn qsearch(&mut self, board: &mut Board, mut alpha: i32, beta: i32, ply: usize, qply: usize) -> i32 {
         if self.check_time() {
             return 0;
@@ -868,12 +881,18 @@ impl<'a> Searcher<'a> {
             let raw = self.eval.evaluate_search_cached(board, &mut self.state.eval_cache, &mut self.state.pawn_cache);
             return self.correct_eval(board, raw, ply);
         }
-        if ply > 0 && board.halfmove >= 100 {
+        if ply > 0 && board.is_insufficient_material() {
             return 0;
         }
 
         let is_pv = beta - alpha > 1;
         let in_check = board.in_check(board.side);
+        if ply > 0 && board.halfmove >= 100 {
+            if in_check && !Self::has_legal_move(board) {
+                return -MATE_SCORE + ply as i32;
+            }
+            return 0;
+        }
 
         let mut tt_move = Move::NULL;
         let mut tt_score = 0i32;
@@ -1017,11 +1036,17 @@ impl<'a> Searcher<'a> {
             let raw = self.eval.evaluate_search_cached(board, &mut self.state.eval_cache, &mut self.state.pawn_cache);
             return self.correct_eval(board, raw, ply);
         }
-        if ply > 0 && (board.halfmove >= 100 || self.is_repetition(board.hash, board.halfmove, plies_from_null)) {
+        if ply > 0 && (self.is_repetition(board.hash, board.halfmove, plies_from_null) || board.is_insufficient_material()) {
             return (self.nodes as i32 & 2) - 1;
         }
 
         let in_check = board.in_check(board.side);
+        if ply > 0 && board.halfmove >= 100 {
+            if in_check && !Self::has_legal_move(board) {
+                return -MATE_SCORE + ply as i32;
+            }
+            return (self.nodes as i32 & 2) - 1;
+        }
         let mut depth = if in_check && ply < MAX_PLY - 4 { depth + 1 } else { depth };
         if depth <= 0 {
             return self.qsearch(board, alpha, beta, ply, 0);
@@ -2099,6 +2124,73 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let (mv, _, _) = search_smp(&tt, &mut pool, &b, stop, 1, lim, &[b.hash], 1, false);
             assert_ne!(mv, Move::NULL);
+        }
+    }
+
+    #[test]
+    fn test_fifty_move_checkmate_takes_precedence_over_draw() {
+        let _ = crate::attacks::tables();
+        let tt = Arc::new(TranspositionTable::new(16));
+        let mut pool = SearchPool::new(1);
+
+        let mut b = Board::from_fen("7k/5Q2/6K1/8/8/8/8/8 w - - 99 1").unwrap();
+        let mut lim = SearchLimits::default();
+        lim.max_depth = 5;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mv, score, _) = search_smp(&tt, &mut pool, &b, stop, 1, lim, &[b.hash], 1, false);
+        assert!(score >= MATE_BOUND, "Expected mate score on 50th-move checkmate, got {score} (move {})", mv.to_uci());
+        assert!(b.make_move(mv));
+        assert!(b.in_check(b.side));
+        let mut list = MoveList::new();
+        generate_pseudo_legal(&b, &mut list);
+        let mut replies = 0;
+        for i in 0..list.len {
+            if b.make_move(list.moves[i]) {
+                b.unmake_move(list.moves[i]);
+                replies += 1;
+            }
+        }
+        assert_eq!(replies, 0, "Expected mating move, got {}", mv.to_uci());
+
+        tt.clear();
+        pool.clear();
+        let b_draw = Board::from_fen("7k/8/8/8/8/8/4Q3/4K3 w - - 99 1").unwrap();
+        let mut lim2 = SearchLimits::default();
+        lim2.max_depth = 5;
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let (_, draw_score, _) = search_smp(&tt, &mut pool, &b_draw, stop2, 2, lim2, &[b_draw.hash], 1, false);
+        assert!(draw_score.abs() <= 2, "Expected 50-move draw score, got {draw_score}");
+    }
+
+    #[test]
+    fn test_insufficient_material_search_draws() {
+        assert!(Board::from_fen("k7/8/8/8/8/8/4K3/8 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(Board::from_fen("k7/8/8/8/8/4B3/4K3/8 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(Board::from_fen("k7/8/8/8/8/4N3/4K3/8 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(Board::from_fen("k7/8/8/8/8/4B3/4K3/2b5 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(!Board::from_fen("k7/8/8/8/8/4B3/4K3/3b4 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(!Board::from_fen("k7/8/8/8/8/4N3/4K3/3n4 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(!Board::from_fen("k7/8/8/8/8/4N3/4K3/3b4 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(!Board::from_fen("k7/8/8/8/8/4P3/4K3/8 w - - 0 1").unwrap().is_insufficient_material());
+        assert!(!Board::from_fen("k7/8/8/8/8/4R3/4K3/8 w - - 0 1").unwrap().is_insufficient_material());
+
+        let _ = crate::attacks::tables();
+        let tt = Arc::new(TranspositionTable::new(16));
+        let mut pool = SearchPool::new(1);
+        for fen in [
+            "k7/8/8/8/8/4B3/4K3/8 w - - 0 1",
+            "k7/8/8/8/8/4N3/4K3/8 w - - 0 1",
+            "k7/8/8/8/8/4B3/4K3/2b5 w - - 0 1",
+        ] {
+            tt.clear();
+            pool.clear();
+            let b = Board::from_fen(fen).unwrap();
+            let mut lim = SearchLimits::default();
+            lim.max_depth = 6;
+            let stop = Arc::new(AtomicBool::new(false));
+            let (mv, score, _) = search_smp(&tt, &mut pool, &b, stop, 1, lim, &[b.hash], 1, false);
+            assert_ne!(mv, Move::NULL);
+            assert!(score.abs() <= 2, "Expected draw score for {fen}, got {score}");
         }
     }
 }
