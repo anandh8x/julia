@@ -120,6 +120,12 @@ cargo test --release
 cargo build --release
 ```
 
+For a profile-guided (PGO) native build (requires `rustup component add llvm-tools`):
+
+```bash
+./scripts/build_pgo.sh
+```
+
 `cargo test --release` verifies:
 - `julia_984b.jnet` is strictly `< 1,000` bytes (`984 B`),
 - verified Rust/Python evaluator parity across 20 positions spanning opening, middlegame, and endgame (`engine/assets/parity_cases.json`),
