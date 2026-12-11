@@ -490,9 +490,10 @@ def main() -> int:
             {"params": [model.U, model.b_u], "lr": 1.2e-2},
             {"params": [model.w_out, model.b_out, model.w_skip], "lr": 8.0e-2},
             {"params": [model.mat_mg, model.mat_delta], "lr": 0.6},
-            {"params": [model.s_u, model.s_wo, model.s_sk], "lr": 3e-3, "weight_decay": 0.0},
+            {"params": [model.s_u], "lr": 1.5e-4, "weight_decay": 0.0},
+            {"params": [model.s_wo, model.s_sk], "lr": 3e-3, "weight_decay": 0.0},
         ], weight_decay=1e-4)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1e-4)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1e-5)
 
         tB = time.perf_counter()
         rk = load_gen3_ranking()

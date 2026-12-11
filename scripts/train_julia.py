@@ -10,6 +10,7 @@ Oracle Teacher MLP -> 984-Byte (< 1 KB) Julia Neural Evaluator Distillation.
 from __future__ import annotations
 
 import json
+import math
 import os
 import struct
 import sys
@@ -56,8 +57,11 @@ def fast_tanh_np(x: np.ndarray) -> np.ndarray:
 
 def lsq_quant(x: torch.Tensor, scale: torch.Tensor, qmax: int = 127) -> torch.Tensor:
     s = scale.abs().clamp(min=1e-5)
-    q = torch.clamp(torch.round(x / s), -qmax, qmax) * s
-    return x + (q - x).detach()
+    g = 1.0 / math.sqrt((x.numel() / s.numel()) * qmax)
+    s_g = s * g + (s - s * g).detach()
+    y = torch.clamp(x / s_g, -qmax, qmax)
+    y_q = y + (torch.round(y) - y).detach()
+    return y_q * s_g
 
 
 def f16_round_ste(s: torch.Tensor) -> torch.Tensor:
@@ -400,9 +404,10 @@ def main() -> int:
             {"params": [model.U, model.b_u], "lr": 1.2e-2},
             {"params": [model.w_out, model.b_out, model.w_skip], "lr": 8.0e-2},
             {"params": [model.mat_mg, model.mat_delta], "lr": 0.6},
-            {"params": [model.s_u, model.s_wo, model.s_sk], "lr": 3e-3, "weight_decay": 0.0},
+            {"params": [model.s_u], "lr": 1.5e-4, "weight_decay": 0.0},
+            {"params": [model.s_wo, model.s_sk], "lr": 3e-3, "weight_decay": 0.0},
         ], weight_decay=1e-4)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1e-4)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1e-5)
 
         tB = time.perf_counter()
         for ep in range(epochs):
