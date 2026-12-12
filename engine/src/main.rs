@@ -453,7 +453,11 @@ fn main() {
                     let n_threads = threads;
                     active_search = Some(std::thread::spawn(move || {
                         let mut p_guard = pool_c.lock().unwrap();
-                        let (best, _score, _nodes) = search_smp(&tt_c, &mut p_guard, &b_c, stop_c, age, limits, &rep_c, n_threads, true);
+                        let report_nodes = limits.max_nodes != u64::MAX;
+                        let (best, _, nodes) = search_smp(&tt_c, &mut p_guard, &b_c, stop_c, age, limits, &rep_c, n_threads, true);
+                        if report_nodes {
+                            println!("info nodes {nodes}");
+                        }
                         println!("bestmove {}", best.to_uci());
                         let _ = io::stdout().flush();
                     }));
