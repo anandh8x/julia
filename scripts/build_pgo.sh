@@ -19,7 +19,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 echo "[1/3] Building instrumented Julia binary..."
 RUSTFLAGS="-C target-cpu=native -C profile-generate=${TMP_DIR}/profdata" \
-    cargo build --release --manifest-path "${MANIFEST}" --target-dir "${TMP_DIR}/target_gen"
+    cargo build --release --manifest-path "${MANIFEST}" --target-dir "${TMP_DIR}/target_gen" "$@"
 
 echo "[2/3] Collecting profile across opening, middlegame, and endgame searches..."
 python3 - "${TMP_DIR}/target_gen/release/julia" <<'PY'
@@ -63,6 +63,6 @@ PY
 
 echo "[3/3] Building PGO-optimized Julia binary..."
 RUSTFLAGS="-C target-cpu=native -C profile-use=${TMP_DIR}/merged.profdata" \
-    cargo build --release --manifest-path "${MANIFEST}"
+    cargo build --release --manifest-path "${MANIFEST}" "$@"
 
 echo "Done: ${ROOT_DIR}/engine/target/release/julia"

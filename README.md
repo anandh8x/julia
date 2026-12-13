@@ -1,18 +1,69 @@
 # Julia
 
-A Rust UCI chess engine powered by a **984-byte (`< 1 KB`)** neural evaluation model — with **no Piece-Square Tables** and **no hardcoded evaluation weights or piece values** in the engine.
+Julia is a chess engine written in Rust. Its smallest neural model fits in **512 bytes**. Instead of storing a full hidden layer, Julia generates it at startup from a Mandelbrot seed.
 
-Instead of storing a large network on disk, Julia stores a compact INT8 bottleneck and readout (`984 bytes` total in `engine/assets/julia_984b.jnet`) and procedurally synthesizes its fixed `32 × 128` hidden layer at startup (`< 3 ms`) from a 24-byte Mandelbrot boundary seed (inspired by procedural fractal weight synthesis). Paired with a custom AVX-VNNI / SSE4.1 alpha-beta search engine, Julia reaches **2921 ± 28 Elo (1T)** and **3100 ± 63 Elo (6T)** against Stockfish 19's `UCI_Elo` anchors and solves **95.8%** of DeepMind's 10,000-puzzle benchmark.
+[Download for Linux](https://github.com/anandh8x/julia/releases/latest) · [Play in your browser](#quickstart) · [Build from source](#build-from-source) · [How it works](#architecture)
 
 <p align="center">
-  <img src="results/julia_vs_sf3100.gif" alt="Julia 1.0 checkmating Stockfish 19 at UCI_Elo 3100" width="840" />
+  <img src="results/julia_vs_sf3100.gif" alt="Julia plays Black and checkmates Stockfish 19 with its strength limited to 3100" width="840" />
   <br />
-  <em>Julia 1.0 (Black, 984 B model) checkmating Stockfish 19 at its limited-strength 3100 Elo setting (5+0.05).</em>
+  <em>Julia 984 plays Black against Stockfish 19 set to 3100 Elo. Five seconds per side, plus 0.05 seconds per move.</em>
 </p>
 
----
+## Which build should I use?
 
-## Results
+Start with **Julia 984** for the strongest play. **Julia 512** uses the same search but packs two weights into each byte, cutting model storage by 47.97%. Both builds embed their model and work with any UCI chess interface.
+
+| | Julia 984 | Julia 512 |
+| --- | ---: | ---: |
+| Neural model | [984 bytes](engine/assets/julia_984b.jnet) | [512 bytes](engine/assets/julia_512b.jnet) |
+| Weight format | INT8 | Packed INT4 |
+| [Head-to-head score](results/512b/head.json), 800 games | **54.63%** | 45.38% |
+| Puzzles solved, depth 12 | [9,567 / 10,000](results/984b/puzzles.json) (95.67%) | [9,525 / 10,000](results/512b/puzzles.json) (95.25%) |
+| Estimated Elo vs limited Stockfish 19, one thread | [2,921 ± 28](results/benchmark_results.json) | [2,928 ± 24](results/512b/ladder.json) |
+
+The direct match is the better comparison. Julia 984 won 238 games, drew 398 and lost 164, a lead of about **32 Elo**. Draws count for half a point. The Stockfish estimates come from separate matches and their 95% confidence intervals overlap. [Games and test conditions](results/512b/README.md)
+
+## Quickstart
+
+**Chess GUI:** Download and extract the [Linux x86-64 archive](https://github.com/anandh8x/julia/releases/latest). In your GUI's UCI engine settings, select `julia-984-linux-x86_64` or `julia-512-linux-x86_64`. You don't need to load a model file.
+
+**Browser:** Install [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/), then run:
+
+```bash
+git clone https://github.com/anandh8x/julia.git
+cd julia
+uv run demo.py
+```
+
+The demo opens [localhost:8000](http://127.0.0.1:8000). It reuses `engine/target/release/julia` if present, otherwise it builds Julia 984.
+
+### Build from source
+
+Run from the repository root with Rust 2024 edition support. Separate output directories let you keep both builds installed.
+
+```bash
+cargo build --release --locked --manifest-path engine/Cargo.toml --target-dir engine/target/984
+cargo build --release --locked --manifest-path engine/Cargo.toml --target-dir engine/target/512 --features q4
+```
+
+To check the embedded model or play against the smaller build:
+
+```bash
+printf 'uci\nquit\n' | engine/target/512/release/julia
+uv run demo.py --engine engine/target/512/release/julia
+```
+
+Look for `model=512B` in the UCI output. Both builds support `Hash` and `Threads`. For native SIMD builds, run Cargo from `engine/` to pick up `engine/.cargo/config.toml`. The downloadable binaries target baseline x86-64. Verify them with `sha256sum -c SHA256SUMS` inside the extracted directory.
+
+## Benchmarks
+
+The table above reports historical runs with these model weights, not new tests of the downloadable binaries. [Replay the matches](results/512b/README.md) or [run the puzzle benchmark](#reproducing-benchmarks).
+
+<details>
+<summary>Julia 1.0: original 984-byte results, scaling and engine comparisons</summary>
+
+## Historical Julia 1.0 results (984 bytes)
 
 | Metric | Julia 1.0 |
 | --- | --- |
@@ -24,7 +75,7 @@ Instead of storing a large network on disk, Julia stores a compact INT8 bottlene
 | Throughput (`bench` depth 11, x86 AVX-VNNI) | **~1.69 MN/s (1T)** · **~7.64 MN/s (6T)** |
 
 <p align="center">
-  <img src="results/julia_benchmarks.png" alt="Chess Strength vs Model Size — Julia 1.0 (984 bytes) vs Standard Engines" width="840" />
+  <img src="results/julia_benchmarks.png" alt="Chess strength vs model size: Julia 1.0 (984 bytes) vs standard engines" width="840" />
 </p>
 
 ### Scaling on 1 CPU core (`results/scaling_results.json`)
@@ -56,7 +107,7 @@ Aggregate Elo ratings are computed via Bradley-Terry logistic MLE over the Stock
 | Solved | **99.9%** | **99.7%** | **98.4%** | **96.4%** | **89.0%** | **68.7%** | **25.0%** |
 | Count | 849 / 850 | 2877 / 2886 | 2446 / 2485 | 1854 / 1923 | 1221 / 1372 | 329 / 479 | 1 / 4 |
 
-Scoring follows DeepMind's exact protocol: the engine must reproduce the full solution line, except that any legal move delivering immediate checkmate also counts. Raw results are in [`results/puzzle_results.json`](results/puzzle_results.json).
+The engine must reproduce the full solution line, except that any legal move delivering immediate checkmate also counts. The historical summary is in [`results/puzzle_results.json`](results/puzzle_results.json).
 
 ---
 
@@ -67,57 +118,43 @@ Different chess projects optimize for completely different constraints (model we
 | Engine / Model | Paradigm | Neural Weights / Binary | Reported Strength | DeepMind Puzzles | Notes |
 | --- | --- | --- | --- | ---: | --- |
 | **Julia 1.0 (1T)** | Alpha-beta + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **2921 ± 28** (5+0.05) · **3070** (0.65s/mv) | **95.8%** (d12) | 1 CPU core vs SF19 |
-| **Julia 1.0 (6T)** | Lazy SMP (6T) + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **3100 ± 63** vs SF19 (1T) | — | 6T vs 1T SF19 |
+| **Julia 1.0 (6T)** | Lazy SMP (6T) + 984 B neural eval | **984 B** weights (~2.3 MB Rust bin) | **3100 ± 63** vs SF19 (1T) | N/A | 6T vs 1T SF19 |
 | **Stockfish 19** | Alpha-beta + NNUE (SFNNv16) | ~94 MB weights | 3649 CCRL 40/15 | ~99%+ | ~95,000× larger weights |
-| **Stockfish 16** | Alpha-beta + NNUE | ~40 MB weights | 3640 CCRL 40/15 | — | ~40,000× larger weights |
-| **Berserk 13** | Alpha-beta + NNUE | 24 MB weights | 3616 CCRL 40/15 | — | ~24,000× larger weights |
-| **Lc0 (BT4)** | GPU MCTS + Transformer | ~178 MB weights | ~3590 CCRL / TCEC | — | ~180,000× larger weights |
-| **Stockfish 12** | Alpha-beta + first NNUE | ~20 MB weights | 3588 CCRL 40/15 | — | ~20,000× larger weights |
-| **Koivisto 6.0** | Alpha-beta + NNUE | ~10 MB weights | 3473 CCRL 40/15 | — | ~10,000× larger weights |
-| **Berserk 8.5** | Alpha-beta + NNUE | ~3 MB weights | 3374 CCRL 40/15 | — | ~3,000× larger weights |
-| **4ku / Ice4** | Alpha-beta + PSTs | **< 4 KB** entire executable | ~3000–3100 CCRL | — | Executable-size constraint (uses PSTs) |
+| **Stockfish 16** | Alpha-beta + NNUE | ~40 MB weights | 3640 CCRL 40/15 | N/A | ~40,000× larger weights |
+| **Berserk 13** | Alpha-beta + NNUE | 24 MB weights | 3616 CCRL 40/15 | N/A | ~24,000× larger weights |
+| **Lc0 (BT4)** | GPU MCTS + Transformer | ~178 MB weights | ~3590 CCRL / TCEC | N/A | ~180,000× larger weights |
+| **Stockfish 12** | Alpha-beta + first NNUE | ~20 MB weights | 3588 CCRL 40/15 | N/A | ~20,000× larger weights |
+| **Koivisto 6.0** | Alpha-beta + NNUE | ~10 MB weights | 3473 CCRL 40/15 | N/A | ~10,000× larger weights |
+| **Berserk 8.5** | Alpha-beta + NNUE | ~3 MB weights | 3374 CCRL 40/15 | N/A | ~3,000× larger weights |
+| **4ku / Ice4** | Alpha-beta + PSTs | **< 4 KB** entire executable | ~3000–3100 CCRL | N/A | Executable-size constraint (uses PSTs) |
 | **DeepMind Searchless (270M)** | Searchless Transformer (1 pass/move) | ~540 MB (270M params) | 2299 vs bots / 2895 vs humans | 95.4% | Zero search, raw squares |
 | **DeepMind Searchless (9M)** | Searchless Transformer (1 pass/move) | ~18 MB (9M params) | 2054 vs bots | 88.9% | Zero search, raw squares |
-| **Maia 1900** | Searchless ResNet (1 node) | 3.3 MB weights | ~1900 Lichess | — | Human-like move prediction |
+| **Maia 1900** | Searchless ResNet (1 node) | 3.3 MB weights | ~1900 Lichess | N/A | Human-like move prediction |
 
 ---
 
-## Footprint & Caveats
+</details>
 
-To keep the **984-byte** claim completely transparent:
+## What counts toward model size?
+
+The model files contain the learned neural parameters. Both variants also use fixed algorithms and constants in the engine:
 
 | Component | Size | What it contains |
 | --- | ---: | --- |
 | **Persistent model (`julia_984b.jnet`)** | **984 bytes** | **100% of learned evaluation weights**: Mandelbrot seed, MG/EG material values, tempo biases, `f16` scales, bottleneck `U`, readout `W_out`, skip `W_skip` |
-| **Runtime synthesized layer** | ~4 KB | `32 × 128` INT8 hidden matrix regenerated deterministically at startup (`< 3 ms`) from the 24 B seed |
-| **Feature extractor** | Code only | 72 unweighted bitboard features in `engine/src/eval.rs` (no PSTs, no hardcoded weights) |
-| **Compiled UCI binary** | ~2.3 MB | Full Rust search engine (bitboards, magic tables, AVX-VNNI kernels, TT, histories, Lazy SMP) |
+| **Alternative model (`julia_512b.jnet`)** | **512 bytes** | Same architecture, compressed seed and packed weights; expands in memory |
+| **Runtime synthesized layer** | 4 KiB matrix | `32 × 128` INT8 matrix regenerated from the seed (24 B or 15 B packed) |
+| **Feature extractor** | Code and constants | 72 handcrafted features, fixed offsets and scales, including a hanging-piece feature using 1/3/5/9 |
+| **Compiled UCI binary** | Build-dependent | Includes the selected model, move generator, evaluation code and search |
 
-**Caveats:**
-- **Model size vs executable size:** Julia is a **sub-1KB neural evaluation model**, not a 1 KB executable.
-- **Handcrafted features + search:** Unlike searchless transformers trained on raw 64-square tokens, Julia extracts 72 unweighted bitboard features (mobility, passed pawns, king shield, hanging pieces, etc.) and uses a full PVS alpha-beta search with runtime history and residual correction tables.
-- **`UCI_Elo` calibration:** Stockfish 19's `UCI_Elo` scale is calibrated at 1 thread for Stockfish. The `2921 ± 28` figure is a fair **1T vs 1T** measurement (600 games); the `3100 ± 63` figure reflects **6T Lazy SMP vs 1T Stockfish** and is useful for multi-core scaling rather than equal-thread comparison.
-
----
-
-## Quickstart
-
-### Play against Julia in your browser
-
-Requires [Rust](https://rustup.rs) (for the one-time release build of the engine) and [uv](https://docs.astral.sh/uv/):
-
-```bash
-uv run demo.py
-```
-
-This builds `engine/target/release/julia` automatically if needed and opens a local chess board at `http://127.0.0.1:8000` with live evaluation, principal variation, node count, think-time selector, and thread selector.
+The byte counts exclude the executable and runtime memory. Julia has no traditional piece-square tables. The model learns material scores, while [feature extraction](engine/src/eval.rs) and [static exchange evaluation](engine/src/see.rs) also use fixed piece values.
 
 ### Build & run tests (Rust)
 
 ```bash
-cd engine
-cargo test --release
-cargo build --release
+cargo test --release --locked --manifest-path engine/Cargo.toml
+cargo test --release --locked --manifest-path engine/Cargo.toml --features q4
+cargo build --release --locked --manifest-path engine/Cargo.toml
 ```
 
 For a profile-guided (PGO) native build (requires `rustup component add llvm-tools`):
@@ -126,19 +163,46 @@ For a profile-guided (PGO) native build (requires `rustup component add llvm-too
 ./scripts/build_pgo.sh
 ```
 
-`cargo test --release` verifies:
-- `julia_984b.jnet` is strictly `< 1,000` bytes (`984 B`),
-- verified Rust/Python evaluator parity across 20 positions spanning opening, middlegame, and endgame (`engine/assets/parity_cases.json`),
+The two test runs verify:
+- exact model sizes of 984 and 512 bytes,
+- Rust/Python parity across 20 positions per model (feature differences below `1e-4`, score differences at most 3.5 cp),
 - cached vs uncached evaluation equality,
 - exact capture/quiet move-generation partitioning, `perft` + Zobrist hash consistency, SEE, and search smoke tests.
 
-### Run as a UCI engine
+## Reproduce Julia 512
+
+Q4 compresses the stored weights. At startup Julia unpacks them once and uses the same integer evaluator as Julia 984. For a native profile-guided Q4 build, use `./scripts/build_pgo.sh --features q4`.
+
+**Reproduce the packed file** from the shipped 984-byte model with the training
+dependencies and either compiled engine. No new labels, GPU or training run
+are needed. Choose a new output path; the script refuses to overwrite files.
 
 ```bash
-./engine/target/release/julia
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 uv run --extra train python scripts/compress_q4.py --engine engine/target/984/release/julia --out /tmp/julia-q4.jnet
+cmp /tmp/julia-q4.jnet engine/assets/julia_512b.jnet
 ```
 
-Standard UCI options are supported (`Hash`, `Threads`, plus search tuning options).
+`scripts/q4_calibration.txt` indexes 23,138 positions in the tracked game
+records, in calibration order. Each row is a PGN filename, one-based game
+number and hexadecimal mask (bit zero selects the position after two plies,
+bit one after four, etc.). This is offline data, not linked into the engine.
+The compressor minimizes bottleneck activation error, then fits the tapered
+output and skip weights jointly against the original model. Floating point
+libraries may affect rounding. Expected SHA-256:
+`0ee1f520a121ad86a24aaf9824405b4bcc75cf3bae9ede160ef7c6a98126b86d`.
+
+| Byte range (inclusive) | Q4 representation |
+|---|---|
+| 0–14 | Little-endian `cx` f64 without its low byte (restore zero), `cy` and log zoom as f32 |
+| 15–40 | Original material and tempo parameters, then five calibrated f16 scales |
+| 41–308 | 536 bottleneck weights |
+| 309–316 | Eight signed INT8 bottleneck biases |
+| 317–444 | 256 hidden-output weights |
+| 445–511 | 134 skip weights |
+
+Weight pairs are signed two's-complement INT4, low nibble first. Multiply each
+decoded value by 15 before applying the stored scales. No codebook or second
+model is needed at runtime.
 
 ---
 
@@ -164,7 +228,7 @@ Every byte of the flat binary file is allocated directly to weights (no header):
 1. **Zero-material-cancellation split:** Raw piece-count differences (`5` features) bypass `U` and `W_skip` and score directly through the learned MG/EG material vector, preventing the tiny network from distorting material balance.
 2. **Bottleneck (`67 → 8`):** `z = fast_tanh(U · x_pos + b_u)` via 4-way unrolled AVX-VNNI `vpdpbusd` (with AVX2 and scalar fallbacks).
 3. **Zero-byte quadratic/phase expansion (`8 → 32`):**
-   `z_f = [z, p_sym · z, z ⊙ roll(z, 1), z ⊙ roll(z, 2)]` — 4× width in 4 AVX2 registers at zero parameter cost.
+   `z_f = [z, p_sym · z, z ⊙ roll(z, 1), z ⊙ roll(z, 2)]` quadruples the width in four AVX2 registers without adding parameters.
 4. **Procedurally synthesized hidden layer (`32 → 128`):** `W_f` and `b_f` are generated once at startup from smooth escape-time values around a Period-3 Mandelbrot island boundary seed `(-1.7498, +0.00019)` sampled with a harmonic-tripod spiral.
 5. **Tapered readout:** `eval = taper(phase / 24, mat + W_out · h + b_out + W_skip · x_pos)`.
 
@@ -185,7 +249,7 @@ Run the DeepMind 10,000-puzzle benchmark:
 
 ```bash
 curl -L -o puzzles.csv https://storage.googleapis.com/searchless_chess/data/puzzles.csv
-uv run --with python-chess scripts/eval_puzzles.py --puzzles puzzles.csv --engine engine/target/release/julia --depth 12 --workers 8
+uv run scripts/eval_puzzles.py --puzzles puzzles.csv --engine engine/target/512/release/julia --depth 12 --workers 8 --out engine/target/puzzles-local.json
 ```
 
 ---
@@ -197,6 +261,8 @@ uv run --with python-chess scripts/eval_puzzles.py --puzzles puzzles.csv --engin
 | `demo.py` | Local browser UI (`uv run demo.py`) |
 | `engine/src/` | Rust UCI chess engine (`eval.rs`, `search.rs`, `movegen.rs`, `board.rs`, `attacks.rs`, `see.rs`, `tt.rs`, `perft.rs`) |
 | `engine/assets/julia_984b.jnet` | The 984-byte neural evaluation model |
+| `engine/assets/julia_512b.jnet` | The Q4 model, reproduced by `scripts/compress_q4.py` using `scripts/q4_calibration.txt` |
+| `scripts/package_linux.sh` | `bash scripts/package_linux.sh NEW_OUTPUT_DIRECTORY` builds and tests both generic x86-64 Linux variants and writes a SHA-256 manifest |
 | `engine/assets/parity_cases.json` | 20 Rust/Python parity verification positions |
 | `scripts/` | Dataset filtering, teacher-student distillation, QAT export, SPSA tuning, and puzzle evaluation |
 | `results/` | Match PGNs, Elo & scaling summaries (`benchmark_results.json`/`.csv`, `scaling_results.json`, `puzzle_results.json`), chart (`julia_benchmarks.png`), and match GIF (`julia_vs_sf3100.gif`) |
@@ -209,4 +275,4 @@ uv run --with python-chess scripts/eval_puzzles.py --puzzles puzzles.csv --engin
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).

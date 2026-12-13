@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Interactive browser demo for Julia 1.0 (984-byte neural chess engine).
+Interactive browser demo for Julia.
 
 Usage:
     uv run demo.py
@@ -25,7 +25,6 @@ import chess.svg
 
 ROOT = Path(__file__).resolve().parent
 ENGINE_DIR = ROOT / "engine"
-MODEL_PATH = ENGINE_DIR / "assets" / "julia_984b.jnet"
 
 
 def find_or_build_engine() -> Path:
@@ -39,7 +38,7 @@ def find_or_build_engine() -> Path:
             "Compiled Julia binary not found and `cargo` is not on PATH. "
             "Install Rust (https://rustup.rs) and run `cargo build --release` inside `engine/`."
         )
-    print("Building Julia 1.0 in release mode (one-time compile)...", flush=True)
+    print("Building Julia in release mode (one-time compile)...", flush=True)
     subprocess.run(["cargo", "build", "--release"], cwd=str(ENGINE_DIR), check=True)
     if not built.is_file():
         raise RuntimeError(f"Expected compiled engine at {built}")
@@ -164,7 +163,7 @@ def build_html(piece_svgs: dict[str, str], model_bytes: int, max_threads: int, d
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Julia 1.0 — 984-Byte Chess Engine</title>
+<title>Julia: {model_bytes}-Byte Neural Model</title>
 <style>
   :root {{
     --bg: #302e2b;
@@ -548,7 +547,7 @@ def build_html(piece_svgs: dict[str, str], model_bytes: int, max_threads: int, d
       <div class="player-left">
         <div class="avatar" id="topAvatar"></div>
         <div class="p-info">
-          <div class="p-name"><span id="topName">Julia 1.0</span><span class="p-tag" id="topTag">(984 B)</span></div>
+          <div class="p-name"><span id="topName">Julia</span><span class="p-tag" id="topTag">({model_bytes} B)</span></div>
           <div class="caps" id="topCaps"></div>
         </div>
       </div>
@@ -581,15 +580,15 @@ def build_html(piece_svgs: dict[str, str], model_bytes: int, max_threads: int, d
 
   <aside class="sidebar">
     <div class="side-head">
-      <h1>Julia 1.0</h1>
-      <span class="model-badge">{model_bytes} B &middot; julia_984b.jnet</span>
+      <h1>Julia</h1>
+      <span class="model-badge">{model_bytes} B &middot; julia_{model_bytes}b.jnet</span>
     </div>
     <div class="side-body">
       <div class="status" id="status">Your move (White)</div>
 
       <div class="engine-stats">
-        <div id="searchMeta">depth — &middot; nodes — &middot; nps —</div>
-        <div class="pv" id="pvLine">pv —</div>
+        <div id="searchMeta">depth - &middot; nodes - &middot; nps -</div>
+        <div class="pv" id="pvLine">pv -</div>
       </div>
 
       <div class="moves" id="moveList"></div>
@@ -739,10 +738,10 @@ function renderPlayerBars() {{
 
   document.getElementById("topAvatar").innerHTML = PIECES[topIsWhite ? "Q" : "q"];
   document.getElementById("botAvatar").innerHTML = PIECES[botIsWhite ? "K" : "k"];
-  document.getElementById("topName").textContent = topIsJulia ? "Julia 1.0" : "You";
-  document.getElementById("topTag").textContent = topIsJulia ? "(984 B)" : (topIsWhite ? "(White)" : "(Black)");
-  document.getElementById("botName").textContent = botIsJulia ? "Julia 1.0" : "You";
-  document.getElementById("botTag").textContent = botIsJulia ? "(984 B)" : (botIsWhite ? "(White)" : "(Black)");
+  document.getElementById("topName").textContent = topIsJulia ? "Julia" : "You";
+  document.getElementById("topTag").textContent = topIsJulia ? "({model_bytes} B)" : (topIsWhite ? "(White)" : "(Black)");
+  document.getElementById("botName").textContent = botIsJulia ? "Julia" : "You";
+  document.getElementById("botTag").textContent = botIsJulia ? "({model_bytes} B)" : (botIsWhite ? "(White)" : "(Black)");
 
   renderCaps(document.getElementById("topCaps"), topIsWhite ? state.capByW : state.capByB, topIsWhite ? state.matDiff : -state.matDiff);
   renderCaps(document.getElementById("botCaps"), botIsWhite ? state.capByW : state.capByB, botIsWhite ? state.matDiff : -state.matDiff);
@@ -914,8 +913,8 @@ async function startNewGame() {{
   state.cpWhite = 0;
   state.mateWhite = null;
   state.scoreLabel = "0.0";
-  document.getElementById("searchMeta").textContent = "depth — · nodes — · nps —";
-  document.getElementById("pvLine").textContent = "pv —";
+  document.getElementById("searchMeta").textContent = "depth - · nodes - · nps -";
+  document.getElementById("pvLine").textContent = "pv -";
   await syncState();
   if (state.playerSide === "b") await engineTurn();
 }}
@@ -947,16 +946,17 @@ syncState();
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Play Julia 1.0 in your browser")
+    ap = argparse.ArgumentParser(description="Play Julia in your browser")
+    ap.add_argument("--engine", type=Path, help="Path to a Julia 984 or Q4 executable")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
-    engine_path = find_or_build_engine()
-    model_bytes = MODEL_PATH.stat().st_size if MODEL_PATH.is_file() else 984
+    engine_path = args.engine.resolve(strict=True) if args.engine else find_or_build_engine()
     session = JuliaSession(engine_path, default_threads=args.threads)
+    model_bytes = 512 if session.engine.id["name"].endswith(" Q4") else 984
     page_html = build_html(extract_piece_svgs(), model_bytes, os.cpu_count() or 1, session.threads).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
@@ -1012,7 +1012,7 @@ def main() -> int:
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"Julia 1.0 demo running at {url}  (engine={engine_path.name}, model={model_bytes} B)", flush=True)
+    print(f"Julia demo running at {url}  (engine={engine_path.name}, model={model_bytes} B)", flush=True)
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:

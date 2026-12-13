@@ -20,7 +20,11 @@ import tempfile
 import time
 import chess
 import numpy as np
-from datasets import load_dataset
+
+try:
+    from datasets import load_dataset
+except ImportError:
+    load_dataset = None
 
 
 PIECE_ORDER = [
@@ -109,6 +113,8 @@ def main() -> int:
         f"(unique FENs target={args.n_samples:,}, min_depth={args.min_depth})...",
         flush=True,
     )
+    if load_dataset is None:
+        raise SystemExit("Install the datasets package to stream positions from Hugging Face.")
     ds = load_dataset("Lichess/chess-position-evaluations", split="train", streaming=True)
 
     n = args.n_samples

@@ -2,8 +2,8 @@
 """
 Evaluate Julia 1.0 on DeepMind's 10,000-puzzle Lichess benchmark.
 Follows DeepMind's exact protocol:
-  - Starting from FEN, Julia plays Moves[0], Moves[2], Moves[4], ...
-  - Opponent replies with Moves[1], Moves[3], ...
+  - Apply Moves[0] to the FEN, then Julia plays Moves[1], Moves[3], ...
+  - Opponent replies with Moves[2], Moves[4], ...
   - Puzzle counts as solved if Julia reproduces the exact solution sequence,
     OR plays any legal move that delivers immediate checkmate.
 """
@@ -29,7 +29,7 @@ BUCKETS = [
 ]
 
 
-def eval_chunk(args: tuple[str, list[tuple[int, str, list[str]]], int, int]) -> list[tuple[int, bool]]:
+def eval_chunk(args: tuple[str, list[tuple[int, str, list[str]]], int, int]) -> tuple[str, list[tuple[int, bool]]]:
     engine_bin, items, depth, movetime_ms = args
     eng = chess.engine.SimpleEngine.popen_uci(engine_bin)
     eng.configure({"Threads": 1, "Hash": 16})
@@ -59,9 +59,9 @@ def eval_chunk(args: tuple[str, list[tuple[int, str, list[str]]], int, int]) -> 
                 if i + 1 < len(moves):
                     b.push(chess.Move.from_uci(moves[i + 1]))
             out.append((rating, solved))
+        return eng.id["name"], out
     finally:
         eng.quit()
-    return out
 
 
 def main() -> int:
@@ -92,7 +92,8 @@ def main() -> int:
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(eval_chunk, (args.engine, ch, args.depth, args.movetime)) for ch in chunks]
         for fut in futs:
-            all_res.extend(fut.result())
+            engine_name, results = fut.result()
+            all_res.extend(results)
 
     elapsed = time.perf_counter() - t0
     tot = len(all_res)
@@ -109,7 +110,7 @@ def main() -> int:
 
     summary = {
         "benchmark": "DeepMind 10,000 Lichess Puzzles (exact-sequence match, any mate counts)",
-        "engine": "Julia 1.0 (984 B)",
+        "engine": engine_name,
         "search_setting": mode_str,
         "threads": 1,
         "total_puzzles": tot,
@@ -118,7 +119,7 @@ def main() -> int:
         "elapsed_sec": round(elapsed, 1),
         "by_rating": by_bucket,
     }
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as f:
         json.dump(summary, f, indent=2)
 

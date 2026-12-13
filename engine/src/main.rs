@@ -1,4 +1,4 @@
-//! Julia 1.0 UCI entrypoint — 984-byte (< 1 KB) Zero-PST Fractal Neural Evaluator + PVS Lazy SMP Search.
+//! Julia UCI entrypoint: sub-1 KiB Zero-PST Fractal Neural Evaluator + PVS Lazy SMP Search.
 
 mod attacks;
 mod board;
@@ -347,7 +347,7 @@ fn main() {
 
         match tokens[0] {
             "uci" => {
-                println!("id name Julia 1.0");
+                println!("id name Julia {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "q4") { " Q4" } else { "" });
                 println!("id author Julia");
                 println!("option name Hash type spin default 64 min 1 max 4096");
                 println!("option name Threads type spin default 1 min 1 max 64");
@@ -362,7 +362,7 @@ fn main() {
                 println!("option name LMRDiv type spin default {} min 140 max 320", params.lmr_div_x100);
                 println!("option name CorrDiv type spin default {} min 128 max 512", params.corr_div);
                 println!(
-                    "info string init magic={magic_ms:.2}ms synth={synth_ms:.2}ms model={}B (julia_984b.jnet)",
+                    "info string init magic={magic_ms:.2}ms synth={synth_ms:.2}ms model={0}B (julia_{0}b.jnet)",
                     eval::MODEL_BYTES_LEN
                 );
                 println!("uciok");

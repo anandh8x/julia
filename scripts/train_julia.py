@@ -254,26 +254,25 @@ class JuliaNet984B(nn.Module):
             }
 
 
-def eval_exact_984b(blob: bytes, x_raw: np.ndarray, stm: np.ndarray, phase: np.ndarray, mode: str) -> np.ndarray:
+def quantized_inputs(x_raw: np.ndarray) -> np.ndarray:
+    x_norm = (x_raw[:, POS_COLS] - OFFSET_V50[POS_COLS]) / SCALE_V50[POS_COLS]
+    return np.clip(np.rint(x_norm * X_Q_SCALE), -127.0, 127.0).astype(np.int32)
+
+
+def readout_inputs(blob: bytes, x_raw: np.ndarray, phase: np.ndarray, mode: str):
+    """Return the integer skip and hidden activations and the middlegame fraction."""
     assert len(blob) == 984
     seed = struct.unpack("<ddd", blob[0:24])
-    mg_p = blob[24]
-    mat_mg = np.array([mg_p, *np.frombuffer(blob[25:33], dtype="<i2").tolist()], dtype=np.float32)
-    mat_eg = mat_mg + np.frombuffer(blob[33:38], dtype=np.int8).astype(np.float32)
-    b_out = np.frombuffer(blob[38:40], dtype=np.int8).astype(np.float32)
-    s_u, s_wo_mg, s_wo_eg, s_sk_mg, s_sk_eg = [float(v) for v in np.frombuffer(blob[40:50], dtype="<f2").astype(np.float32)]
+    s_u = struct.unpack_from("<e", blob, 40)[0]
     u_i8 = np.frombuffer(blob[50:586], dtype=np.int8).reshape(K_BOT, D_POS).astype(np.int32)
     bu_i8 = np.frombuffer(blob[586:594], dtype=np.int8).astype(np.int32)
-    wo_i8 = np.frombuffer(blob[594:850], dtype=np.int8).reshape(2, H_HIDDEN).astype(np.int32)
-    sk_i8 = np.frombuffer(blob[850:984], dtype=np.int8).reshape(2, D_POS).astype(np.int32)
 
     Wf, bf = synthesize_fractal_weights(*seed, K_EFF, H_HIDDEN, aperture="harmonic_tripod", gamma=SYNTH_GAMMA, eff_fan_in=float(K_EFF))
     wf_scale = 127.0 / max(abs(float(Wf.min())), abs(float(Wf.max())))
     Wf_i8 = np.clip(np.round(Wf.astype(np.float64) * wf_scale), -127, 127).astype(np.int32)
     bf_i32 = np.round(bf.astype(np.float64) * wf_scale * Z_Q_SCALE).astype(np.int32)
 
-    x_norm = (x_raw[:, POS_COLS] - OFFSET_V50[POS_COLS][None, :]) / SCALE_V50[POS_COLS][None, :]
-    xq = np.clip(np.rint(x_norm * X_Q_SCALE), -127.0, 127.0).astype(np.int32)
+    xq = quantized_inputs(x_raw)
     z_pre = (xq @ u_i8.T + bu_i8[None, :] * 128).astype(np.float32) * (s_u / X_Q_SCALE)
     zq = np.clip(np.rint(fast_tanh_np(z_pre) * Z_Q_SCALE), -127.0, 127.0).astype(np.float32) / Z_Q_SCALE
 
@@ -292,6 +291,17 @@ def eval_exact_984b(blob: bytes, x_raw: np.ndarray, stm: np.ndarray, phase: np.n
     zf_i8 = np.clip(np.rint(zf * Z_Q_SCALE), -127.0, 127.0).astype(np.int32)
     pre_f32 = (zf_i8 @ Wf_i8 + bf_i32[None, :]).astype(np.float32) / (wf_scale * Z_Q_SCALE)
     hq = np.clip(np.rint(fast_tanh_np(pre_f32) * 127.0), -127.0, 127.0).astype(np.int32)
+    return xq, hq, p
+
+
+def eval_exact_984b(blob: bytes, x_raw: np.ndarray, stm: np.ndarray, phase: np.ndarray, mode: str) -> np.ndarray:
+    xq, hq, p = readout_inputs(blob, x_raw, phase, mode)
+    mat_mg = np.array([blob[24], *np.frombuffer(blob[25:33], dtype="<i2")], dtype=np.float32)
+    mat_eg = mat_mg + np.frombuffer(blob[33:38], dtype=np.int8).astype(np.float32)
+    b_out = np.frombuffer(blob[38:40], dtype=np.int8).astype(np.float32)
+    s_wo_mg, s_wo_eg, s_sk_mg, s_sk_eg = struct.unpack_from("<4e", blob, 42)
+    wo_i8 = np.frombuffer(blob[594:850], dtype=np.int8).reshape(2, H_HIDDEN).astype(np.int32)
+    sk_i8 = np.frombuffer(blob[850:984], dtype=np.int8).reshape(2, D_POS).astype(np.int32)
 
     hid_mg = b_out[0] + (hq @ wo_i8[0]).astype(np.float32) * (s_wo_mg / 127.0)
     hid_eg = b_out[1] + (hq @ wo_i8[1]).astype(np.float32) * (s_wo_eg / 127.0)
@@ -396,11 +406,10 @@ def main() -> int:
 
     tp_distill = 0.55 * tp_teacher + 0.45 * tp_tr
 
-    print(f"\n=== Stage B: Distilling Oracle Teacher -> 984-Byte (K_EFF=32, H=128) Julia Student ===", flush=True)
+    print("\n=== Stage B: Distilling Oracle Teacher -> 984-Byte (K_EFF=32, H=128) Julia Student ===", flush=True)
     best_comb = 999.0
     best_blob, best_meta = None, None
     cp_v = cp_all[:N_VAL]
-    ph_v = ph_all[:N_VAL]
     wdl_t = 1.0 / (1.0 + np.exp(-cp_v / 400.0))
 
     for mode in ["pz_r1_r2"]:

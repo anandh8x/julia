@@ -1050,7 +1050,9 @@ impl<'a> Searcher<'a> {
         in_check: bool,
     ) -> i32 {
         debug_assert_eq!(in_check, board.in_check(board.side));
-        self.pv_len[ply] = 0;
+        if excluded == Move::NULL {
+            self.pv_len[ply] = 0;
+        }
 
         if self.check_time() {
             return 0;
@@ -1543,7 +1545,6 @@ impl<'a> Searcher<'a> {
                     }
                     let singular_beta = (tt_score - 2 * depth).max(-MATE_BOUND + 1);
                     let saved_killers = self.killers[ply];
-                    let saved_pv_len = self.pv_len[ply];
                     let s_score = self.pvs(
                         board,
                         (depth - 1) / 2,
@@ -1558,7 +1559,6 @@ impl<'a> Searcher<'a> {
                         in_check,
                     );
                     self.killers[ply] = saved_killers;
-                    self.pv_len[ply] = saved_pv_len;
                     self.eval_stack[ply] = static_eval;
                     if self.stopped {
                         return 0;
@@ -1729,12 +1729,16 @@ impl<'a> Searcher<'a> {
                     if score > alpha {
                         alpha = score;
 
-                        self.pv_table[ply][0] = mv;
-                        let child_len = self.pv_len[ply + 1].min(MAX_PLY - 1);
-                        for k in 0..child_len {
-                            self.pv_table[ply][1 + k] = self.pv_table[ply + 1][k];
+                        // Singular verification searches alternatives at the caller's ply.
+                        // Its cutoff move must not overwrite the caller's saved line.
+                        if excluded == Move::NULL {
+                            self.pv_table[ply][0] = mv;
+                            let child_len = self.pv_len[ply + 1].min(MAX_PLY - 1);
+                            for k in 0..child_len {
+                                self.pv_table[ply][1 + k] = self.pv_table[ply + 1][k];
+                            }
+                            self.pv_len[ply] = 1 + child_len;
                         }
-                        self.pv_len[ply] = 1 + child_len;
 
                         if alpha >= beta {
                             let bonus = (depth * 220 - 140).clamp(16, 2200);
@@ -2136,6 +2140,25 @@ pub fn search_smp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_completed_pv_replays_legally() {
+        let mut board = Board::from_fen("2rqkbnr/1p1bpppp/p1np4/8/4P2P/2NQ1N2/PPP1BPP1/R1B1K2R b KQk - 4 8").unwrap();
+        let tt = TranspositionTable::new(64);
+        let mut state = WorkerState::new();
+        let nodes = AtomicU64::new(0);
+        let stop = Arc::new(AtomicBool::new(false));
+        let limits = SearchLimits { max_depth: 9, ..SearchLimits::default() };
+        let mut searcher = Searcher::new(&tt, &mut state, stop, &nodes, 0, 1, limits, vec![board.hash]);
+        let (best, _) = searcher.search(&mut board, false);
+        let pv = &searcher.pv_table[0][..searcher.pv_len[0]];
+        assert_eq!(pv.first(), Some(&best));
+        for &mv in pv {
+            let mut moves = MoveList::new();
+            generate_pseudo_legal(&board, &mut moves);
+            assert!(moves.as_slice().contains(&mv) && board.make_move(mv), "invalid PV move {}", mv.to_uci());
+        }
+    }
 
     #[test]
     fn test_node_limit_shared_across_workers() {
