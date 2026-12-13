@@ -1,0 +1,27 @@
+{
+  "h8": {
+    "fen": "7n/3P3k/n2K3p/2p5/1b4N1/2p1p1P1/8/3B4 w - - 0 1",
+    "moves": 15,
+    "command": "forcing 15 tree"
+  },
+  "kasparyan": {
+    "fen": "2B3K1/8/3N1p1p/6pk/5P1P/6P1/7r/5r2 w - - 0 1",
+    "moves": 7,
+    "command": "forcing 7 tree"
+  },
+  "rudolph": {
+    "fen": "3B4/1r2p3/r2p1p2/bkp1P1p1/1p1P1PPp/p1P4P/PPBK4/8 w - - 0 1",
+    "moves": 0,
+    "command": "hold"
+  },
+  "elkies": {
+    "fen": "8/8/pr1k4/Pp2rp1p/1Pp1pPpP/2PpP1P1/3P4/3K4 w - - 0 1",
+    "moves": 0,
+    "command": "hold"
+  },
+  "e5": {
+    "fen": "8/3P3k/n2K3p/2p1n3/1b4N1/2p1p1P1/8/3B4 w - - 0 1",
+    "moves": 15,
+    "command": "forcing 15 tree extended"
+  }
+}

@@ -1,0 +1,2 @@
+info string proof d1c1 wall
+info string hold d1c1 nodes 3 micros 12

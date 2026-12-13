@@ -3,6 +3,8 @@
 mod attacks;
 mod board;
 mod eval;
+mod forcing;
+mod fortress;
 mod movegen;
 mod perft;
 mod search;
@@ -329,6 +331,9 @@ fn main() {
     let pool = Arc::new(Mutex::new(SearchPool::new(threads)));
     let mut tt_age: u8 = 0;
     let mut params = SearchParams::default();
+    let mut study_mode = false;
+    let mut position_key = String::from("startpos");
+    let strategy = Arc::new(Mutex::new(forcing::Strategy::default()));
     let mut board = Board::startpos();
     let mut rep_hashes = vec![board.hash];
     let stop = Arc::new(AtomicBool::new(false));
@@ -347,10 +352,11 @@ fn main() {
 
         match tokens[0] {
             "uci" => {
-                println!("id name Julia {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "q4") { " Q4" } else { "" });
+                println!("id name Julia {} Symbolic{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "q4") { " Q4" } else { "" });
                 println!("id author Julia");
                 println!("option name Hash type spin default 64 min 1 max 4096");
                 println!("option name Threads type spin default 1 min 1 max 64");
+                println!("option name StudyMode type check default false");
                 println!("option name RFP type spin default {} min 40 max 140", params.rfp_mult);
                 println!("option name RFPImp type spin default {} min 0 max 60", params.rfp_imp);
                 println!("option name Razor type spin default {} min 120 max 400", params.razor_mult);
@@ -371,7 +377,11 @@ fn main() {
             "setoption" => {
                 if tokens.len() >= 5 && tokens[1] == "name" && tokens[3] == "value" {
                     let name = tokens[2].to_ascii_lowercase();
-                    if name == "hash" {
+                    if name == "studymode" {
+                        abort_active_search(&mut active_search, &stop);
+                        study_mode = tokens[4].eq_ignore_ascii_case("true");
+                        *strategy.lock().unwrap() = forcing::Strategy::default();
+                    } else if name == "hash" {
                         abort_active_search(&mut active_search, &stop);
                         if let Ok(mb) = tokens[4].parse::<usize>() {
                             tt = Arc::new(TranspositionTable::new(mb));
@@ -401,6 +411,8 @@ fn main() {
             }
             "ucinewgame" => {
                 abort_active_search(&mut active_search, &stop);
+                *strategy.lock().unwrap() = forcing::Strategy::default();
+                position_key = String::from("startpos");
                 board = Board::startpos();
                 rep_hashes.clear();
                 rep_hashes.push(board.hash);
@@ -410,6 +422,15 @@ fn main() {
             "position" => {
                 abort_active_search(&mut active_search, &stop);
                 handle_position(&mut board, &mut rep_hashes, &tokens[1..]);
+                position_key = tokens[1..].iter().copied().filter(|t| *t != "moves").collect::<Vec<_>>().join(" ");
+            }
+            "forcing" | "hold" => {
+                abort_active_search(&mut active_search, &stop);
+                if tokens[0] == "hold" {
+                    fortress::report(&board);
+                } else {
+                    forcing::report(&board, &tokens);
+                }
             }
             "d" => board.print_ascii(),
             "eval" => {
@@ -444,7 +465,19 @@ fn main() {
                     stop.store(false, Ordering::Relaxed);
                     tt_age = tt_age.wrapping_add(1);
                     let age = tt_age;
-                    let limits = parse_go_limits(&board, &tokens[1..], params);
+                    let mut limits = parse_go_limits(&board, &tokens[1..], params);
+                    // Only explicit study requests. Never spend game-clock or fixed-node budgets.
+                    let study = match tokens.as_slice() {
+                        ["go", "movetime", ms] if study_mode && ms.parse::<u64>().is_ok() => Some(15),
+                        ["go", "mate", n] if study_mode => {
+                            limits.soft_ms = 1_000;
+                            limits.hard_ms = 10_000;
+                            n.parse::<u8>().ok().filter(|n| (1..=20).contains(n))
+                        }
+                        _ => None,
+                    };
+                    let cache = Arc::clone(&strategy);
+                    let request = study.map(|moves| (moves, position_key.clone()));
                     let tt_c = Arc::clone(&tt);
                     let pool_c = Arc::clone(&pool);
                     let stop_c = Arc::clone(&stop);
@@ -452,6 +485,22 @@ fn main() {
                     let rep_c = rep_hashes.clone();
                     let n_threads = threads;
                     active_search = Some(std::thread::spawn(move || {
+                        if let Some((moves, key)) = request {
+                            let begin = Instant::now();
+                            let (nodes, pv) = cache.lock().unwrap()
+                                .probe(&b_c, &key, moves, limits.hard_ms, &stop_c);
+                            let elapsed = begin.elapsed().as_micros().div_ceil(1000) as u64;
+                            if let Some(line) = pv {
+                                let plies = line.split_whitespace().count();
+                                println!("info depth {plies} score mate {} lowerbound nodes {nodes} time {elapsed} pv {line}", plies.div_ceil(2));
+                                println!("bestmove {}", line.split_whitespace().next().unwrap());
+                                let _ = io::stdout().flush();
+                                return;
+                            }
+                            println!("info string forcing unknown after {nodes} proof nodes; falling back to search");
+                            limits.hard_ms = limits.hard_ms.saturating_sub(elapsed).max(1);
+                            limits.soft_ms = limits.soft_ms.saturating_sub(elapsed).max(1);
+                        }
                         let mut p_guard = pool_c.lock().unwrap();
                         let report_nodes = limits.max_nodes != u64::MAX;
                         let (best, _, nodes) = search_smp(&tt_c, &mut p_guard, &b_c, stop_c, age, limits, &rep_c, n_threads, true);

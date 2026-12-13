@@ -1,4 +1,28 @@
-# Julia
+# Julia Symbolic
+
+This research branch adds a mate solver and a limited pawn-wall detector to Julia v1.1.0. **Study Mode is off by default and is not in the [stable release](https://github.com/anandh8x/julia/tree/main).** The solver is separate from the neural model. It can prove a mate without calling the evaluator.
+
+<p align="center">
+  <img src="studies/plaskett-h8.gif" alt="Plaskett's Puzzle, h8 correction: White sacrifices a queen, Black promotes two pawns to knights, and White mates with Bxf7" width="840" />
+  <br />
+  <em>One line from the proof. White mates on move 12 here; other defenses last longer.</em>
+</p>
+
+Try the h8 correction of Plaskett's Puzzle. The first command checks a saved proof with python-chess, without building Julia. The next two regenerate it from the position alone.
+
+```bash
+git clone --branch research/symbolic https://github.com/anandh8x/julia.git julia-symbolic
+cd julia-symbolic
+uv run studies/verify.py --case h8
+(cd engine && cargo build --release --locked --features q4)
+uv run studies/verify.py --case h8 --engine engine/target/release/julia
+```
+
+Both checks should report `g4f6` (Nf6+), 3,087 mating lines and a longest line of 29 plies. This proves mate **within** 15 White moves, not that 15 is the shortest possible mate.
+
+[Study guide, proof files and benchmarks](studies/README.md) · [Solver](engine/src/forcing.rs) · [Independent checker](studies/verify.py)
+
+## Stable engine and models
 
 Julia is a chess engine written in Rust. Its smallest neural model fits in **512 bytes**. Instead of storing a full hidden layer, Julia generates it at startup from a Mandelbrot seed.
 
